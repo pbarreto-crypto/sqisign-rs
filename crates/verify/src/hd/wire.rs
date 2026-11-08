@@ -45,59 +45,84 @@ pub struct ParsedPublicKey<L: FpBackend> {
     pub hint_pk_q: u32,
 }
 
-fn read_q<L: HdLevel>(b: &[u8]) -> Result<L::Degree, HdReject> {
-    let q = L::Degree::from_le_bytes(&b[..L::Q_BYTES]);
-    if q.bits() > L::E_EMBED {
-        return Err(HdReject::MalformedInput);
+/// The largest field encoding of a coordinate, in bytes (level V).
+const MAX_FP_BYTES: usize = 84;
+/// Scratch space for one packed field, in bytes (a coordinate, at most 669
+/// bits).
+const MAX_FIELD_BYTES: usize = 88;
+
+/// Appends the low `n` bits of the little-endian `src` at bit `pos` of `out`.
+fn put_bits(out: &mut [u8], pos: &mut usize, src: &[u8], n: usize) {
+    for i in 0..n {
+        let bit = (src[i / 8] >> (i % 8)) & 1;
+        let at = *pos + i;
+        out[at / 8] |= bit << (at % 8);
     }
-    Ok(q)
+    *pos += n;
 }
 
-fn write_q<L: HdLevel>(q: &L::Degree, out: &mut [u8]) -> Option<()> {
-    if q.bits() > 8 * L::Q_BYTES as u32 {
-        return None;
+/// Reads `n` bits at bit `pos` of `src` into the little-endian `dst`
+/// (cleared first).
+fn get_bits(src: &[u8], pos: &mut usize, n: usize, dst: &mut [u8]) {
+    for b in dst.iter_mut() {
+        *b = 0;
     }
-    q.write_le_bytes(&mut out[..L::Q_BYTES]);
-    Some(())
-}
-
-fn read_scalar<L: HdLevel>(b: &[u8]) -> Result<Scalar, HdReject> {
-    let v = Scalar::from_le_bytes(&b[..L::SCALAR_BYTES]);
-    if !(v >> L::R).is_zero() {
-        return Err(HdReject::MalformedInput);
+    for i in 0..n {
+        let at = *pos + i;
+        let bit = (src[at / 8] >> (at % 8)) & 1;
+        dst[i / 8] |= bit << (i % 8);
     }
-    Ok(v)
+    *pos += n;
 }
 
-fn write_scalar<L: HdLevel>(s: Scalar, out: &mut [u8]) {
-    (s & Scalar::mask(L::R)).write_le_bytes(&mut out[..L::SCALAR_BYTES]);
-}
-
-
-/// Decode a signature (strict).
+/// Decode a signature (strict). The layout is bit-packed, least significant
+/// bit first: `Re(A_com)` and `Im(A_com)` in `P_BITS` bits each, `(q − 3)/4`
+/// in `e − 2` bits, `a`, `b` and `c_or_d` in `r` bits each, the two hints in
+/// 8 bits each, then zero padding to a whole byte. Rejects any input that is
+/// not the canonical encoding of its fields: a coordinate not below `p` or a
+/// nonzero padding bit.
 pub fn parse_signature<L: HdLevel>(bytes: &[u8]) -> Result<ParsedSignature<L>, HdReject> {
     if bytes.len() != sig_wire_bytes::<L>() {
         return Err(HdReject::MalformedInput);
     }
+    let fp = L::FP2_BYTES / 2;
     let mut pos = 0;
-    let a_com =
-        Fp2::<L>::decode(&bytes[pos..pos + L::FP2_BYTES]).ok_or(HdReject::MalformedInput)?;
-    pos += L::FP2_BYTES;
-    let q = read_q::<L>(&bytes[pos..pos + L::Q_BYTES])?;
-    pos += L::Q_BYTES;
-    let a = read_scalar::<L>(&bytes[pos..pos + L::SCALAR_BYTES])?;
-    pos += L::SCALAR_BYTES;
-    let b = read_scalar::<L>(&bytes[pos..pos + L::SCALAR_BYTES])?;
-    pos += L::SCALAR_BYTES;
-    let c_or_d = read_scalar::<L>(&bytes[pos..pos + L::SCALAR_BYTES])?;
-    pos += L::SCALAR_BYTES;
-    let hint_com_p = bytes[pos] as u32;
-    let hint_com_q = bytes[pos + 1] as u32;
+    let mut coord = [0u8; 2 * MAX_FP_BYTES];
+    let mut field = [0u8; MAX_FIELD_BYTES];
+    get_bits(bytes, &mut pos, L::P_BITS, &mut field);
+    coord[..fp].copy_from_slice(&field[..fp]);
+    get_bits(bytes, &mut pos, L::P_BITS, &mut field);
+    coord[fp..2 * fp].copy_from_slice(&field[..fp]);
+    let a_com = Fp2::<L>::decode(&coord[..2 * fp]).ok_or(HdReject::MalformedInput)?;
+    // q = 4 f + 3, with f in e − 2 bits
+    get_bits(bytes, &mut pos, L::E_EMBED as usize - 2, &mut field);
+    let mut carry = 3u16;
+    for b in field.iter_mut().take(L::Q_BYTES + 1) {
+        let v = ((*b as u16) << 2) | carry;
+        *b = v as u8;
+        carry = v >> 8;
+    }
+    let q = L::Degree::from_le_bytes(&field[..L::Q_BYTES + 1]);
+    let mut sc = [Scalar::ZERO; 3];
+    for s in sc.iter_mut() {
+        get_bits(bytes, &mut pos, L::R as usize, &mut field);
+        *s = Scalar::from_le_bytes(&field[..L::SCALAR_BYTES]);
+    }
+    get_bits(bytes, &mut pos, 8, &mut field);
+    let hint_com_p = field[0] as u32;
+    get_bits(bytes, &mut pos, 8, &mut field);
+    let hint_com_q = field[0] as u32;
+    // canonical padding
+    for i in pos..8 * bytes.len() {
+        if (bytes[i / 8] >> (i % 8)) & 1 != 0 {
+            return Err(HdReject::MalformedInput);
+        }
+    }
     Ok(ParsedSignature {
         a_com,
-        a,
-        b,
-        c_or_d,
+        a: sc[0],
+        b: sc[1],
+        c_or_d: sc[2],
         q,
         hint_com_p,
         hint_com_q,
@@ -117,8 +142,10 @@ pub fn parse_public_key<L: HdLevel>(bytes: &[u8]) -> Result<ParsedPublicKey<L>, 
     })
 }
 
-/// Encode a signature into `out` (at least [`sig_wire_bytes`] long);
-/// returns the length, `None` if `q` does not fit or a hint exceeds a byte.
+/// Encode a signature into `out` (at least [`sig_wire_bytes`] long) in the
+/// bit-packed layout of [`parse_signature`]; returns the length, `None` if
+/// `q` is not below `2^e` or not congruent to 3 modulo 4, or a hint exceeds a
+/// byte.
 pub fn encode_signature<L: HdLevel>(
     a_com: &Fp2<L>,
     a: Scalar,
@@ -130,20 +157,36 @@ pub fn encode_signature<L: HdLevel>(
     out: &mut [u8],
 ) -> Option<usize> {
     let n = sig_wire_bytes::<L>();
-    if out.len() < n || hint_com_p > 255 || hint_com_q > 255 {
+    if out.len() < n || hint_com_p > 255 || hint_com_q > 255 || q.bits() > L::E_EMBED {
         return None;
     }
-    let mut pos = 0;
-    out[pos..pos + L::FP2_BYTES].copy_from_slice(a_com.encode().as_ref());
-    pos += L::FP2_BYTES;
-    write_q::<L>(q, &mut out[pos..pos + L::Q_BYTES])?;
-    pos += L::Q_BYTES;
-    for s in [a, b, c_or_d] {
-        write_scalar::<L>(s, &mut out[pos..pos + L::SCALAR_BYTES]);
-        pos += L::SCALAR_BYTES;
+    let mut qb = [0u8; MAX_FIELD_BYTES];
+    q.write_le_bytes(&mut qb[..L::Q_BYTES]);
+    if qb[0] & 3 != 3 {
+        return None;
     }
-    out[pos] = hint_com_p as u8;
-    out[pos + 1] = hint_com_q as u8;
+    // f = (q − 3)/4 = q >> 2, since q ≡ 3 (mod 4)
+    for i in 0..L::Q_BYTES {
+        qb[i] = (qb[i] >> 2) | (qb[i + 1] << 6);
+    }
+    for o in out[..n].iter_mut() {
+        *o = 0;
+    }
+    let fp = L::FP2_BYTES / 2;
+    let enc = a_com.encode();
+    let enc: &[u8] = enc.as_ref();
+    let mut pos = 0;
+    put_bits(out, &mut pos, &enc[..fp], L::P_BITS);
+    put_bits(out, &mut pos, &enc[fp..2 * fp], L::P_BITS);
+    put_bits(out, &mut pos, &qb, L::E_EMBED as usize - 2);
+    let mut sb = [0u8; 24];
+    for s in [a, b, c_or_d] {
+        (s & Scalar::mask(L::R)).write_le_bytes(&mut sb);
+        put_bits(out, &mut pos, &sb, L::R as usize);
+    }
+    put_bits(out, &mut pos, &[hint_com_p as u8], 8);
+    put_bits(out, &mut pos, &[hint_com_q as u8], 8);
+    debug_assert_eq!(pos, super::params::sig_wire_bits::<L>());
     Some(n)
 }
 

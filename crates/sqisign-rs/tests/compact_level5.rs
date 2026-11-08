@@ -14,7 +14,7 @@ use sqisign_verify::hd::{hd_verify_bytes_with, HdVerifyOptions, KernelPoints};
 use sqisign_verify::P664_17;
 
 const N: usize = sqisign_rs::precomp::p664_17::IBZ_NLIMBS;
-const SIG: usize = 280;
+const SIG: usize = 278;
 const PK: usize = 170;
 const MODES: [KernelPoints; 3] = [
     KernelPoints::Four,
@@ -49,7 +49,7 @@ fn sign_verify_tamper_level5() {
             fell += rep.fell_back.iter().filter(|&&b| b).count();
         }
         // tamper: one byte in each field of the signature
-        for pos in [3usize, 170, 214, 236, 258, 278] {
+        for pos in [3usize, 180, 220, 240, 260, 276] {
             let mut t = s;
             t[pos] ^= 0x21;
             for mode in MODES {

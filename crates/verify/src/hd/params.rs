@@ -86,6 +86,9 @@ pub trait HdLevel: FpBackend + PrimePrecomp {
     const SCALAR_BYTES: usize;
     /// Bytes of the challenge, `λ/8`.
     const CHALLENGE_BYTES: usize;
+    /// The bit length of `p`: each coordinate of the commitment curve's
+    /// coefficient takes this many bits in the signature.
+    const P_BITS: usize;
     /// The integer type of the response degree, the narrowest that holds
     /// `2^e`.
     type Degree: DegreeInt;
@@ -101,7 +104,14 @@ pub trait HdLevel: FpBackend + PrimePrecomp {
 
 /// The wire sizes of a level.
 pub const fn sig_wire_bytes<L: HdLevel>() -> usize {
-    L::FP2_BYTES + L::Q_BYTES + 3 * L::SCALAR_BYTES + 2
+    sig_wire_bits::<L>().div_ceil(8)
+}
+
+/// The signature in bits, before the final padding: the two coordinates of
+/// `A_com` in `P_BITS` bits each, `(q − 3)/4` in `e − 2` bits, the three
+/// scalars in `r` bits each and the two hints in 8 bits each.
+pub const fn sig_wire_bits<L: HdLevel>() -> usize {
+    2 * L::P_BITS + (L::E_EMBED as usize - 2) + 3 * L::R as usize + 16
 }
 
 /// The public key: `A_pk` and two hint bytes.
@@ -118,6 +128,7 @@ impl HdLevel for P324_3 {
     const Q_BYTES: usize = 22;
     const SCALAR_BYTES: usize = 12;
     const CHALLENGE_BYTES: usize = 16;
+    const P_BITS: usize = 326;
     type Degree = Uint<3>;
     fn nqr_table() -> [&'static [u8]; 20] {
         core::array::from_fn(|i| &NQR_TABLE_P324_3[i][..])
@@ -136,6 +147,7 @@ impl HdLevel for P500_27 {
     const Q_BYTES: usize = 33;
     const SCALAR_BYTES: usize = 17;
     const CHALLENGE_BYTES: usize = 24;
+    const P_BITS: usize = 505;
     type Degree = Uint<5>;
     fn nqr_table() -> [&'static [u8]; 20] {
         core::array::from_fn(|i| &NQR_TABLE_P500_27[i][..])
@@ -154,6 +166,7 @@ impl HdLevel for P664_17 {
     const Q_BYTES: usize = 44;
     const SCALAR_BYTES: usize = 22;
     const CHALLENGE_BYTES: usize = 32;
+    const P_BITS: usize = 669;
     type Degree = Uint<6>;
     fn nqr_table() -> [&'static [u8]; 20] {
         core::array::from_fn(|i| &NQR_TABLE_P664_17[i][..])

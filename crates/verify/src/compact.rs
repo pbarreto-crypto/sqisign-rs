@@ -6,7 +6,7 @@
 
 use core::marker::PhantomData;
 
-use hybrid_array::typenum::{Unsigned, U142, U84};
+use hybrid_array::typenum::{Unsigned, U139, U84};
 use hybrid_array::{Array, ArraySize};
 
 use crate::hd::{hd_verify_bytes, HdLevel};
@@ -23,8 +23,16 @@ pub trait CompactLevel: HdLevel {
 
 impl CompactLevel for P324_3 {
     type PkLen = U84;
-    type SigLen = U142;
+    type SigLen = U139;
 }
+
+// The type-level sizes must match the wire format's.
+const _: () = assert!(
+    <P324_3 as CompactLevel>::SigLen::USIZE == crate::hd::sig_wire_bytes::<P324_3>()
+);
+const _: () = assert!(
+    <P324_3 as CompactLevel>::PkLen::USIZE == crate::hd::pk_wire_bytes::<P324_3>()
+);
 
 /// A compact public key (84 bytes at level I).
 #[derive(Clone, Debug)]
@@ -33,7 +41,7 @@ pub struct CompactPublicKey<L: CompactLevel> {
     _level: PhantomData<L>,
 }
 
-/// A compact signature (142 bytes at level I).
+/// A compact signature (139 bytes at level I, bit-packed).
 #[derive(Clone, Debug)]
 pub struct CompactSignature<L: CompactLevel> {
     bytes: Array<u8, L::SigLen>,

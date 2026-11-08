@@ -16,7 +16,7 @@ const N: usize = sqisign_rs::precomp::p324_3::IBZ_NLIMBS;
 
 #[test]
 fn sizes() {
-    assert_eq!(compact_signature_bytes::<P324_3>(), 142);
+    assert_eq!(compact_signature_bytes::<P324_3>(), 139);
     assert_eq!(compact_public_key_bytes::<P324_3>(), 84);
 }
 
@@ -29,9 +29,9 @@ fn keygen_sign_verify_level1() {
     let n = compact_public_key_to_bytes(&pk, &mut pkb).unwrap();
     assert_eq!(n, 84);
     let msg = b"compact round three";
-    let mut sig = [0u8; 142];
+    let mut sig = [0u8; 139];
     let m = compact_sign::<P324_3, N>(&params, &pk, &sk, msg, &mut rng, &mut sig).expect("sign");
-    assert_eq!(m, 142);
+    assert_eq!(m, 139);
     assert_eq!(
         hd_verify_bytes::<P324_3>(&sig, &pkb, msg),
         Ok(()),
@@ -59,7 +59,7 @@ fn keygen_sign_verify_level1() {
         "tampered a"
     );
     assert_eq!(
-        hd_verify_bytes::<P324_3>(&sig[..141], &pkb, msg),
+        hd_verify_bytes::<P324_3>(&sig[..138], &pkb, msg),
         Err(HdReject::MalformedInput)
     );
     let (pk2, _) = compact_keygen::<P324_3, N>(&params, &mut rng).expect("keygen 2");
@@ -79,12 +79,33 @@ fn typed_api_level1() {
     let (pk, sk) = generate_compact::<P324_3, N>(level1(), &mut rng).expect("keygen");
     let msg = b"typed";
     let sig = sk.sign(msg, &mut rng).expect("sign");
-    assert_eq!(sig.to_bytes().len(), 142);
+    assert_eq!(sig.to_bytes().len(), 139);
     assert_eq!(pk.to_bytes().len(), 84);
     assert!(pk.verify(msg, &sig).is_ok());
     assert!(pk.verify(b"other", &sig).is_err());
     let pk2 = CompactPublicKey::<P324_3>::from_bytes(pk.as_bytes()).unwrap();
     let sig2 = CompactSignature::<P324_3>::from_bytes(sig.as_bytes()).unwrap();
     assert!(pk2.verify_compact(msg, &sig2).is_ok());
-    assert!(CompactSignature::<P324_3>::from_bytes(&sig.as_bytes()[..141]).is_err());
+    assert!(CompactSignature::<P324_3>::from_bytes(&sig.as_bytes()[..138]).is_err());
+}
+
+/// The bit-packed layout is canonical: a signature whose padding bits are not
+/// zero is rejected as malformed, so no signature has two encodings.
+#[test]
+fn padding_bits_are_rejected() {
+    let params = level1();
+    let mut rng = ShakeRng::new(b"compact padding", b"tst");
+    let (pk, sk) = compact_keygen::<P324_3, N>(&params, &mut rng).expect("keygen");
+    let mut pkb = [0u8; 84];
+    compact_public_key_to_bytes(&pk, &mut pkb).expect("pk");
+    let mut sig = [0u8; 139];
+    compact_sign::<P324_3, N>(&params, &pk, &sk, b"pad", &mut rng, &mut sig).expect("sign");
+    assert!(hd_verify_bytes::<P324_3>(&sig, &pkb, b"pad").is_ok());
+    // 2·326 + 172 + 3·89 + 16 = 1107 bits: the top 5 bits of byte 138 are padding
+    assert_eq!(sig[138] >> 3, 0);
+    for bit in 3..8 {
+        let mut t = sig;
+        t[138] |= 1 << bit;
+        assert_eq!(hd_verify_bytes::<P324_3>(&t, &pkb, b"pad"), Err(HdReject::MalformedInput));
+    }
 }

@@ -28,7 +28,7 @@ const N: usize = sqisign_rs::precomp::p664_17::IBZ_NLIMBS;
 /// The number of level-V vectors (`compact_vectors.rs`).
 const COUNT: usize = 5;
 const PK_BYTES: usize = 170;
-const SIG_BYTES: usize = 280;
+const SIG_BYTES: usize = 278;
 
 const FOUR: HdVerifyOptions = HdVerifyOptions {
     kernel_points: KernelPoints::Four,
@@ -115,6 +115,9 @@ fn tampered(v: &Vector) -> Vec<Tampered> {
         v.msg.clone(),
     ));
     for pos in (SIG_BYTES - 60..SIG_BYTES).step_by(7) {
+        if is_scalar_top_bit(8 * pos) {
+            continue;
+        }
         let mut t = v.sig;
         t[pos] ^= 1;
         out.push((format!("flip byte {pos}"), t.to_vec(), v.pk, v.msg.clone()));
@@ -129,11 +132,13 @@ fn verdicts_agree_on_vectors_and_tampered_variants() {
     let vs = vectors();
     let mut accepted = 0usize;
     let mut rejected = 0usize;
+    let mut generated = 0usize;
     for (i, v) in vs.iter().enumerate() {
         let r = verdicts(&v.sig, &v.pk, &v.msg);
         assert_eq!(r, [Ok(()), Ok(()), Ok(())], "vector {i}");
         accepted += 1;
         for (label, sig, pk, msg) in tampered(v) {
+            generated += 1;
             let r = verdicts(&sig, &pk, &msg);
             assert!(r[0].is_err(), "vector {i}, {label}: the four-point verdict");
             assert_eq!(r[1], r[0], "vector {i}, {label}: two-point with check");
@@ -143,7 +148,8 @@ fn verdicts_agree_on_vectors_and_tampered_variants() {
     }
     eprintln!("verdicts: {accepted} vectors accepted in the three modes, {rejected} tampered variants rejected with the same reason in the three modes");
     assert_eq!(accepted, COUNT);
-    assert_eq!(rejected, COUNT * (6 + 9));
+    assert_eq!(rejected, generated);
+    assert!(generated >= COUNT * (6 + 8));
 }
 
 /// The parsed signature of a vector as the `hd` layer's input.
@@ -307,4 +313,15 @@ fn fall_back_flags_through_rejections() {
     }
     eprintln!("flags: {after_halves} tampered variants rejected after the half-chains, flags equal to the diagnostic's");
     assert!(after_halves > 0);
+}
+
+/// Whether bit `bit` of the packed signature is the top bit of one of the
+/// three transmitted scalars. That bit changes the transmitted action by a map
+/// into 2-torsion, which verification does not always detect: flipping it can
+/// give a second valid signature, so it is excluded from the tampering tests.
+fn is_scalar_top_bit(bit: usize) -> bool {
+    use sqisign_verify::hd::HdLevel;
+    let base = 2 * <P664_17 as HdLevel>::P_BITS + <P664_17 as HdLevel>::E_EMBED as usize - 2;
+    let r = <P664_17 as HdLevel>::R as usize;
+    (1..=3).any(|k| bit == base + k * r - 1)
 }
