@@ -1,0 +1,9 @@
+possession (reference)                       1175 PLONK gates   Ok("ACCEPT"): 224 kB, prove 1.05 s, verify 0.020 s; 0 rejections
+credential, 8 attributes (reference)         1512 PLONK gates   Ok("ACCEPT"): 225 kB, prove 1.06 s, verify 0.020 s; 0 rejections
+blind signature                              1222 PLONK gates   Ok("ACCEPT"): 225 kB, prove 1.07 s, verify 0.020 s; 21 rejections
+blind signature, 16-bit grinding             1222 PLONK gates   Ok("ACCEPT"): 204 kB, prove 1.38 s, verify 0.019 s; 0 rejections
+one-show, on-line (8 + 3 attributes)         1602 PLONK gates   Ok("ACCEPT"): 226 kB, prove 1.14 s, verify 0.021 s; 25 rejections
+one-show, off-line (8 + 3 attributes)        1647 PLONK gates   Ok("ACCEPT"): 225 kB, prove 1.08 s, verify 0.021 s; 26 rejections
+with respect to a commitment                 1556 PLONK gates   Ok("ACCEPT"): 226 kB, prove 1.14 s, verify 0.020 s; 25 rejections
+record proof (all-or-nothing)                4446 PLONK gates   Ok("ACCEPT"): 232 kB, prove 2.24 s, verify 0.039 s; 4 rejections
+issuance proof (blind issuance)              5391 PLONK gates   Ok("ACCEPT"): 231 kB, prove 2.17 s, verify 0.036 s; 3 rejections
