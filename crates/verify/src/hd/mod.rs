@@ -55,15 +55,14 @@ pub mod dim4;
 pub mod field;
 pub mod gluing;
 pub mod gluing_chain;
+pub mod goodness;
 pub mod hd_verify;
 pub mod isogeny;
 pub mod kani;
+pub mod nqr_rule;
 mod nqr_tables_p324_3;
-mod nqr_tables_p500_27;
-mod nqr_tables_p664_17;
 pub mod params;
 pub mod point;
-pub mod primality;
 pub mod product_theta;
 pub mod profile;
 pub mod response;
@@ -72,7 +71,9 @@ pub mod strategy;
 pub mod structure;
 pub mod two_point;
 pub mod uint;
+pub mod wide;
 pub mod wire;
+pub mod zero_trace;
 
 pub use arith::{
     act_point, hadamard, hadamard_assign, pointwise_mul_assign, pointwise_square,
@@ -89,9 +90,10 @@ pub use dim2::{
 pub use dim4::{apply_base_change_theta_dim4, base_change_theta_dim4, BaseChangeDim4};
 pub use gluing::{GluingIsogenyDim4, GLUING_KERNEL_DIRS};
 pub use gluing_chain::{
-    jac_mul_u128, point_matrix_product_k, point_matrix_product_k_fixed, FixedBase,
+    jac_mul_u128, jac_mul_w, point_matrix_product_k, point_matrix_product_k_fixed, FixedBase,
     KaniGluingChainHalf, TuplePoint4,
 };
+pub use goodness::{is_good_degree, is_probable_prime, MR_BASES};
 pub use hd_verify::{
     hd_challenge, hd_challenge_len, recover_response_cd, HdReject, MAX_CHAL_BYTES,
 };
@@ -99,9 +101,13 @@ pub use isogeny::IsogenyDim4;
 pub use kani::{
     complete_symplectic_dim4, gluing_bc_dim4_f1, gluing_bc_dim4_f2, gluing_dim2_f1, gluing_dim2_f2,
     inverse_mod_pow2, is_symplectic_dim4, kernel_matrix_f1, kernel_matrix_f2_dual, matrix_f,
-    matrix_f_dual, norm_equation_2f_minus_q, starting_two_symplectic_matrices, sum_of_two_squares,
+    matrix_f_dual, norm_equation_2f_minus_q, starting_symplectic_matrix_f1,
+    starting_two_symplectic_matrices, sum_of_two_squares,
 };
-pub use params::{pk_wire_bytes, sig_wire_bytes, HdLevel, MAX_PK_WIRE_BYTES, MAX_SIG_WIRE_BYTES};
+pub use params::{
+    pk_wire_bytes, sig_wire_bits, sig_wire_bytes, HdLevel, MAX_FP2_BYTES, MAX_PK_WIRE_BYTES,
+    MAX_SIG_WIRE_BYTES,
+};
 pub use point::{ThetaPointDim4, THETA_DIM4_N};
 pub use product_theta::{
     product_null_dim2, product_theta_dim2, product_theta_dim2to4, ThetaStructureDim1,
@@ -109,11 +115,14 @@ pub use product_theta::{
 pub use profile::{
     CycleProfiler, NoProfiler, ProfileRecord, Profiler, SLOTS, SLOT_NAMES, SUB_NAMES, SUB_SLOTS,
 };
-pub use response::{recover_response, recover_response_prof, ResponseRecovery, ResponseScalars};
+pub use response::{
+    recover_response, recover_response_prof, ResponseError, ResponseRecovery, ResponseScalars,
+};
 pub use self_contained::{
-    hd_codomains, hd_image, hd_kernel_setup, hd_verify, hd_verify_bool, hd_verify_profiled,
-    hd_verify_profiled_full, hd_verify_profiled_record, hd_verify_with, HdCodomains, HdKernelSetup,
-    HdSignature, HdVerifyOptions, HdVerifyReport, KernelPoints,
+    hd_codomains, hd_image, hd_image_one_half, hd_kernel_setup, hd_verify, hd_verify_bool,
+    hd_verify_profiled, hd_verify_profiled_full, hd_verify_profiled_record, hd_verify_with,
+    middle_fixed_by_involution, permute_varpi, HalfChains, HdCodomains, HdKernelSetup, HdSignature,
+    HdVerifyOptions, HdVerifyReport, KernelPoints, MAX_GLUING_M, VARPI,
 };
 pub use strategy::{
     optimised_strategy, run_strategy_chain, run_strategy_chain_prof, StrategyChain,
@@ -123,8 +132,10 @@ pub use two_point::{
     gluing_images_paired, null_fixed_by_pi, permute_pi, run_strategy_chain_two_point,
     run_strategy_chain_two_point_checked, PI, PI_FIXED, PI_PAIRS,
 };
-pub use params::{DegreeInt, Scalar};
-pub use uint::{Uint, U3, U4};
+pub use uint::U6;
+pub use wide::W;
+#[cfg(feature = "instrument")]
+pub use wire::hd_verify_bytes_without_hint_check;
 pub use wire::{
     challenge_limbs, encode_public_key, encode_signature, hd_verify_bytes, hd_verify_bytes_with,
     hd_verify_parsed, hd_verify_parsed_with, parse_public_key, parse_signature, public_key_bytes,
