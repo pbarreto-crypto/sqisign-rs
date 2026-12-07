@@ -472,3 +472,29 @@ fn one_half_level3() {
 fn one_half_level5() {
     run::<P664_17, N5>(&level5(), "compact level V vector", false);
 }
+
+/// Flips of the top bit of a transmitted scalar, which can leave a
+/// signature valid: on 24 level-I signatures, the verifier with one
+/// half-chain returns the verdict of the verifier with two, with the same
+/// reason, whether the flipped signature is valid or not.
+#[test]
+fn one_half_top_bit_flips_level1() {
+    let vs = vectors::<P324_3, N1>(&level1(), "compact level I signature", 24);
+    let (mut total, mut valid) = (0usize, 0usize);
+    for (i, v) in vs.iter().enumerate() {
+        let (_, top) = tampered::<P324_3>(v);
+        for (name, sig, pk, msg) in &top {
+            let (r4, _) = hd_verify_bytes_with::<P324_3>(sig, pk, msg, &FOUR);
+            let (r2, _) = hd_verify_bytes_with::<P324_3>(sig, pk, msg, &TWO_CHECK);
+            for opts in [&ONE_FOUR, &ONE_TWO_CHECK, &ONE_TWO_NO_CHECK] {
+                let (r1, _) = hd_verify_bytes_with::<P324_3>(sig, pk, msg, opts);
+                assert_eq!(r1, r2, "signature {i}: {name}");
+            }
+            assert_eq!(r4, r2, "signature {i}: {name}");
+            total += 1;
+            valid += usize::from(r2.is_ok());
+        }
+    }
+    eprintln!("level I, 24 signatures: {total} top-bit flips, {valid} valid, the same verdict with one half-chain and with two");
+    assert!(valid > 0, "no valid flip in the sample");
+}
