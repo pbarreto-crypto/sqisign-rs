@@ -26,6 +26,7 @@
 //! is part of the chain orchestration; here the gluing domain and kernel are
 //! taken as given (the oracle supplies the base-changed inputs at Level 1).
 
+use crate::hd::zero_trace;
 use crate::{Fp2, FpBackend};
 
 use crate::hd::arith::{hadamard, pointwise_square};
@@ -53,9 +54,6 @@ pub struct GluingIsogenyDim4<L: FpBackend> {
     inv_dual_null: [Fp2<L>; N],
     /// `true` where `O[i] = 0`.
     dual_null_zero: [bool; N],
-    /// Set when an evaluation met a case where Dartois's gluing evaluation
-    /// (Algorithm 5) is undefined; the verifier then rejects.
-    failed: core::cell::Cell<bool>,
 }
 
 impl<L: FpBackend> GluingIsogenyDim4<L> {
@@ -74,20 +72,14 @@ impl<L: FpBackend> GluingIsogenyDim4<L> {
             codomain_dual_null_and_inverse(&hsk, dirs)?;
 
         let codomain_null = ThetaPointDim4::new(hadamard(&dual_null));
+        zero_trace::vector(zero_trace::D4_GLUING_NULL, codomain_null.coords());
 
         Some(Self {
             codomain: ThetaStructureDim4::new(codomain_null),
             dual_null,
             inv_dual_null,
             dual_null_zero,
-            failed: core::cell::Cell::new(false),
         })
-    }
-
-    /// Whether an evaluation met an undefined case.
-    #[inline]
-    pub fn failed(&self) -> bool {
-        self.failed.get()
     }
 
     /// The codomain theta structure.
@@ -117,7 +109,7 @@ impl<L: FpBackend> GluingIsogenyDim4<L> {
         p: &ThetaPointDim4<L>,
         l_trans: &[ThetaPointDim4<L>],
         l_trans_ind: &[usize],
-    ) -> ThetaPointDim4<L> {
+    ) -> Option<ThetaPointDim4<L>> {
         let nt = l_trans.len();
         assert!(nt <= MAX_TRANS && nt == l_trans_ind.len());
 
@@ -148,8 +140,10 @@ impl<L: FpBackend> GluingIsogenyDim4<L> {
                     break;
                 }
             }
+            // no index gives the factor of this translate: its divisor
+            // vanishes everywhere
             if !found {
-                self.failed.set(true);
+                return None;
             }
         }
         let mut den_all = Fp2::<L>::one();
@@ -183,12 +177,66 @@ impl<L: FpBackend> GluingIsogenyDim4<L> {
                         break;
                     }
                 }
+                // every way to this coordinate divides by a zero of the
+                // dual null point
                 if !found {
-                    self.failed.set(true);
+                    return None;
                 }
             }
         }
 
-        ThetaPointDim4::new(hadamard(&u))
+        let image = hadamard(&u);
+        zero_trace::vector(zero_trace::D4_GLUING_IMAGE, &image);
+        // the zero vector is no theta point: an input that is no point of
+        // the domain can give it
+        if image.iter().all(|x| bool::from(x.ct_is_zero())) {
+            return None;
+        }
+        Some(ThetaPointDim4::new(image))
+    }
+}
+
+#[cfg(test)]
+mod zero_divisor_tests {
+    use super::*;
+    use crate::P324_3 as P;
+
+    /// With a dual null point that vanishes everywhere, no index gives the
+    /// factor of a translate: the image is `None`, not a division by zero.
+    #[test]
+    fn special_image_rejects_when_every_divisor_vanishes() {
+        let ones = || ThetaPointDim4::<P>::new(core::array::from_fn(|_| Fp2::one()));
+        let zeros = || core::array::from_fn(|_| Fp2::<P>::zero());
+        let g = GluingIsogenyDim4::<P> {
+            codomain: ThetaStructureDim4::new(ones()),
+            dual_null: zeros(),
+            inv_dual_null: zeros(),
+            dual_null_zero: [true; N],
+        };
+        assert!(g
+            .special_image(&ones(), &[ones(), ones()], &[1, 2])
+            .is_none());
+        // every divisor usable, and the zero vector as the point and as
+        // its translates: the image would be the zero vector
+        let mut g3 = g.clone();
+        g3.dual_null = core::array::from_fn(|_| Fp2::one());
+        g3.inv_dual_null = core::array::from_fn(|_| Fp2::one());
+        g3.dual_null_zero = [false; N];
+        let zero = || ThetaPointDim4::<P>::new(zeros());
+        assert!(g3
+            .special_image(&ones(), &[ones(), ones()], &[1, 2])
+            .is_some());
+        assert!(g3
+            .special_image(&zero(), &[ones(), ones()], &[1, 2])
+            .is_none());
+        assert!(g3
+            .special_image(&zero(), &[zero(), zero()], &[1, 2])
+            .is_none());
+        // a usable factor but a coordinate no translate reaches
+        let mut g2 = g.clone();
+        g2.dual_null = core::array::from_fn(|_| Fp2::one());
+        assert!(g2
+            .special_image(&ones(), &[ones(), ones()], &[1, 2])
+            .is_none());
     }
 }

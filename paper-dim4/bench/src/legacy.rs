@@ -230,7 +230,7 @@ fn r3_compact(rows: &mut Vec<Row>, sizes: &mut Vec<Size>) -> (Loop, Mem) {
     let (pk, sk) = compact_keygen::<P324_3, N>(&params, &mut r).unwrap();
     let mut pkb = [0u8; 84];
     let pklen = compact_public_key_to_bytes(&pk, &mut pkb).unwrap();
-    let mut sig = [0u8; 139];
+    let mut sig = [0u8; 142];
     let mut i = 0u64;
     let mut samples: Vec<u32> = Vec::new();
     let mut tests: Vec<u32> = Vec::new();

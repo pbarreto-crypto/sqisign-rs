@@ -7,13 +7,13 @@
 //! compact public key in place of the round-3 one). It is not transmitted:
 //! the verifier recomputes it from the transmitted commitment curve.
 
-use super::params::Scalar;
 use sha3::digest::{ExtendableOutput, Update, XofReader};
 use sha3::Shake256;
 
 use crate::fp::{Fp2, FpBackend};
 
 use super::params::HdLevel;
+use super::wide::W;
 
 /// The largest challenge of the implemented levels, in bytes.
 pub const MAX_CHAL_BYTES: usize = 32;
@@ -48,12 +48,17 @@ pub enum HdReject {
     /// The response images could not be recovered (the pairing discrete
     /// logarithm failed: the commitment and challenge bases are inconsistent).
     ResponseRecovery,
+    /// A basis hint is not the canonical one of its curve.
+    NonCanonicalHint,
+    /// A pairing does not have exact order `2^r`: `e(P, Q)` on the challenge
+    /// curve, or `e(R, S)` on the commitment curve (its logarithm `k` is
+    /// even).
+    PairingOrder,
+    /// The response degree is not good: `q ≥ 2^e`, or `2^e − q` is not a
+    /// probable prime congruent to 1 modulo 4.
+    DegreeNotGood,
     /// `2^e − q` is not a sum of two squares the verifier can find.
     NormEquation,
-    /// The degree is not good: `2^e − q` is not a probable prime congruent to
-    /// 1 modulo 4 (the goodness test of the paper's Section 4, repeated by
-    /// the verifier).
-    DegreeNotGood,
     /// The gluing parameter `m = v_2(a_2)` is out of range.
     GluingBound,
     /// The canonical four-torsion of the commitment side could not be formed.
@@ -71,55 +76,24 @@ pub enum HdReject {
     MalformedInput,
 }
 
-#[inline]
-fn mask_r(r: u32) -> Scalar {
-    Scalar::mask(r)
-}
-
-#[inline]
-fn mul_r(x: Scalar, y: Scalar, r: u32) -> Scalar {
-    (x * y) & mask_r(r)
-}
-
-#[inline]
-fn inv_2r(a: Scalar, r: u32) -> Scalar {
-    debug_assert!(a.is_odd(), "inverse mod 2^r requires odd input");
-    a.inv_mod_pow2(r)
-}
-
-
 /// The dropped scalar from `a d − b c ≡ k q (mod 2^r)`: `(c, d)` with the
 /// transmitted one of them being `c_or_d` (`c` when `a` is odd, else `d`).
-///
-/// This is the rule of the paper's Section 4 ("Which entry is dropped"): if
-/// `a` is odd, `d ≡ (kq + bc) a^{-1}`; if `a` is even, `c ≡ (ad − kq) b^{-1}`.
-/// The rule inverts `a` or `b`, so it is defined only when the entry it
-/// inverts is odd. `None` when `a` and `b` are both even, and the signature
-/// is rejected: for odd `q`, as every good degree is, no `(c, d)` then
-/// satisfies the relation, since `ad − bc` would be even and `kq` is odd.
+/// The caller has rejected `a` and `b` both even, where neither inverse
+/// exists.
 #[inline]
-pub fn recover_response_cd(
-    a: Scalar,
-    b: Scalar,
-    c_or_d: Scalar,
-    q: Scalar,
-    k: Scalar,
-    r: u32,
-) -> Option<(Scalar, Scalar)> {
-    let m = mask_r(r);
+pub fn recover_response_cd(a: W, b: W, c_or_d: W, q: W, k: W, r: u32) -> (W, W) {
+    let m = W::mask(r);
     let (a_r, b_r, cod) = (a & m, b & m, c_or_d & m);
-    let kq = mul_r(k & m, q & m, r);
+    let kq = (k & m).wrapping_mul(q & m) & m;
     if a_r.is_odd() {
         let c = cod;
-        let bc = mul_r(b_r, c, r);
-        let d = mul_r(inv_2r(a_r, r), (kq + bc) & m, r);
-        Some((c, d))
-    } else if b_r.is_odd() {
-        let d = cod;
-        let ad = mul_r(a_r, d, r);
-        let c = mul_r(inv_2r(b_r, r), (ad - kq) & m, r);
-        Some((c, d))
+        let bc = b_r.wrapping_mul(c) & m;
+        let d = a_r.inv_odd().wrapping_mul(kq.wrapping_add(bc)) & m;
+        (c, d)
     } else {
-        None
+        let d = cod;
+        let ad = a_r.wrapping_mul(d) & m;
+        let c = b_r.inv_odd().wrapping_mul(ad.wrapping_sub(kq)) & m;
+        (c, d)
     }
 }

@@ -30,6 +30,7 @@
 //! oracle. Comparisons are nevertheless projective (see
 //! [`ThetaPointDim4::projective_eq`]).
 
+use crate::hd::zero_trace;
 use crate::{Fp2, FpBackend};
 
 use crate::hd::arith::{hadamard, hadamard_assign, pointwise_mul_assign, to_squared_theta_assign};
@@ -77,6 +78,7 @@ impl<L: FpBackend> IsogenyDim4<L> {
 
         // Codomain (standard) theta null point is the Hadamard of the dual.
         let codomain_null = ThetaPointDim4::new(hadamard(&dual_null));
+        zero_trace::vector(zero_trace::D4_PLAIN_NULL, codomain_null.coords());
 
         Some(Self {
             codomain: ThetaStructureDim4::new(codomain_null),
@@ -84,6 +86,20 @@ impl<L: FpBackend> IsogenyDim4<L> {
             dual_null_zero,
             has_zero_dual,
         })
+    }
+
+    /// An isogeny from its codomain null point and the image weights `1/O`,
+    /// both without a zero coordinate (the two-point step computes them on
+    /// the orbits of its permutation).
+    #[inline]
+    pub(crate) fn from_parts(codomain_null: ThetaPointDim4<L>, inv_dual_null: [Fp2<L>; N]) -> Self {
+        zero_trace::vector(zero_trace::D4_PLAIN_NULL, codomain_null.coords());
+        Self {
+            codomain: ThetaStructureDim4::new(codomain_null),
+            inv_dual_null,
+            dual_null_zero: [false; N],
+            has_zero_dual: false,
+        }
     }
 
     /// The codomain theta structure.
@@ -143,56 +159,24 @@ impl<L: FpBackend> IsogenyDim4<L> {
         true
     }
 
-    /// [`Self::from_kernel`] for a kernel `[K0, K1, PI(K0), PI(K1)]` of the
-    /// two-point verifier, the third and fourth points being exact coordinate
-    /// permutations of the first two. Squaring and the Hadamard transform
-    /// commute with `PI`, so two of the four squared-theta vectors are
-    /// permutations of the other two, which gives bit-identical results. The
-    /// codomain's dual null point, fixed by `PI` (the paper's Proposition 5),
-    /// is computed on the ten orbit representatives, with a check that falls
-    /// back to the full computation.
-    pub fn from_kernel_pi_paired(k8: &[ThetaPointDim4<L>; 4]) -> Option<Self> {
-        use crate::hd::two_point::PI;
-        let mut h0 = k8[0].coords().clone();
-        to_squared_theta_assign(&mut h0);
-        let mut h1 = k8[1].coords().clone();
-        to_squared_theta_assign(&mut h1);
-        let h2: [Fp2<L>; N] = core::array::from_fn(|a| h0[PI[a]].clone());
-        let h3: [Fp2<L>; N] = core::array::from_fn(|a| h1[PI[a]].clone());
-        if let Some((dual_null, inv_dual_null)) = codomain_dual_null_direct(&h0, &h1) {
-            let codomain_null = ThetaPointDim4::new(
-                crate::hd::two_point::hadamard_symmetric(&dual_null),
-            );
-            return Some(Self {
-                codomain: ThetaStructureDim4::new(codomain_null),
-                inv_dual_null,
-                dual_null_zero: [false; N],
-                has_zero_dual: false,
-            });
-        }
-        let hsk = [h0, h1, h2, h3];
-        let (dual_null, inv_dual_null, dual_null_zero, has_zero_dual) =
-            match codomain_dual_null_symmetric(&hsk) {
-                Some((o, w)) => (o, w, [false; N], false),
-                None => match codomain_dual_null_projective(&hsk) {
-                    Some((o, w)) => (o, w, [false; N], false),
-                    None => codomain_dual_null_and_inverse(&hsk, &[1, 2, 4, 8])?,
-                },
-            };
-        let codomain_null = ThetaPointDim4::new(hadamard(&dual_null));
-        Some(Self {
-            codomain: ThetaStructureDim4::new(codomain_null),
-            inv_dual_null,
-            dual_null_zero,
-            has_zero_dual,
-        })
-    }
-
     /// The codomain structure, moved out (the chain continues on it).
     #[inline]
     pub fn into_codomain(self) -> ThetaStructureDim4<L> {
         self.codomain
     }
+}
+
+/// [`apply_plain_image`] for weights taken from a stored chain: `None`
+/// when a weight vanishes, which is the case of a codomain whose dual
+/// null point has a zero coordinate, where the weights are not `1 / O`.
+pub fn apply_plain_image_checked<L: FpBackend>(
+    inv_dual_null: &[Fp2<L>; N],
+    p: &ThetaPointDim4<L>,
+) -> Option<ThetaPointDim4<L>> {
+    if inv_dual_null.iter().any(|w| bool::from(w.ct_is_zero())) {
+        return None;
+    }
+    Some(apply_plain_image(inv_dual_null, p))
 }
 
 /// [`apply_plain_image`] in place on the point's coordinates.
@@ -205,6 +189,7 @@ pub fn apply_plain_image_assign<L: FpBackend>(
     to_squared_theta_assign(a);
     pointwise_mul_assign(a, inv_dual_null);
     hadamard_assign(a);
+    zero_trace::vector(zero_trace::D4_PLAIN_IMAGE, a);
 }
 
 /// Apply a *plain*-step image map given its precomputed `1/O`:
@@ -220,13 +205,14 @@ pub fn apply_plain_image<L: FpBackend>(
     to_squared_theta_assign(&mut a);
     pointwise_mul_assign(&mut a, inv_dual_null);
     hadamard_assign(&mut a);
+    zero_trace::vector(zero_trace::D4_PLAIN_IMAGE, &a);
     ThetaPointDim4::new(a)
 }
 
 /// The plain step's dual null `O` and weights `1/O` from the spanning tree of the 4-cube, up
 /// to common scalars (products, no inversion); `None` when no root spans it or a `p_num` is zero.
 #[allow(clippy::type_complexity)]
-fn dual_null_tree<L: FpBackend>(
+fn codomain_dual_null_projective<L: FpBackend>(
     hsk: &[[Fp2<L>; N]; 4],
 ) -> Option<([Fp2<L>; N], [Fp2<L>; N])> {
     let dirs = [1usize, 2, 4, 8];
@@ -275,103 +261,14 @@ fn dual_null_tree<L: FpBackend>(
         if p_num.iter().any(|x| bool::from(x.ct_is_zero())) {
             return None;
         }
-        return Some((p_num, p_den));
+        // O = p_num (.) others(p_den), and 1/O up to a scalar is others(O) itself:
+        // 42 products in place of others(p_num) and the 16 products with p_den.
+        let others_den = crate::hd::field::products_of_others(&p_den);
+        let o: [Fp2<L>; N] = core::array::from_fn(|j| p_num[j].mul(&others_den[j]));
+        let w = crate::hd::field::products_of_others(&o);
+        return Some((o, w));
     }
     None
-}
-
-/// The dual null point `O` of the codomain and a vector proportional to its
-/// inverse, from the squared-theta kernel coordinates `hsk`, without
-/// inversions: `None` if a coordinate is zero. `O = p_num (.) others(p_den)`,
-/// and `1/O` up to a scalar is `others(O)` itself.
-fn codomain_dual_null_projective<L: FpBackend>(
-    hsk: &[[Fp2<L>; N]; 4],
-) -> Option<([Fp2<L>; N], [Fp2<L>; N])> {
-    let (p_num, p_den) = dual_null_tree(hsk)?;
-    let others_den = crate::hd::field::products_of_others(&p_den);
-    let o: [Fp2<L>; N] = core::array::from_fn(|j| p_num[j].mul(&others_den[j]));
-    let w = crate::hd::field::products_of_others(&o);
-    Some((o, w))
-}
-
-/// The inverse dual null point of the codomain, directly from the squared-theta
-/// vectors `h0`, `h1` of the two pushed kernel points, as products along a
-/// fixed path through the ten orbit representatives of `PI`: the formula of
-/// MIKE's reference implementation (`solve_HIIP_weil`), carried over to our
-/// indexing by the relabeling of index bits 0 -> 2, 1 -> 3, 2 -> 1, 3 -> 0,
-/// which conjugates MIKE's permutation to `PI` and its kernel directions to
-/// ours. About 26 multiplications. It uses the symmetry of the dual null point
-/// (the paper's Proposition 5) without checking it, as the two-point chain
-/// relies on Theorem 2. Returns `(O, 1/O)` up to scalars, the dual null point
-/// by a ten-term pseudo-inversion; `None` if a coordinate vanishes, in which
-/// case the caller falls back to the checked computation.
-fn codomain_dual_null_direct<L: FpBackend>(
-    h0: &[Fp2<L>; N],
-    h1: &[Fp2<L>; N],
-) -> Option<([Fp2<L>; N], [Fp2<L>; N])> {
-    let r1 = h0[3].clone();
-    let r2 = r1.mul(&h0[9]);
-    let r3 = r2.mul(&h1[8]);
-    let r4 = r3.mul(&h0[10]);
-    let r5 = r4.mul(&h0[14]);
-    let r6 = r5.mul(&h1[15]);
-    let r7 = r6.mul(&h1[7]);
-    let r8 = r7.mul(&h0[5]);
-    let b8 = h0[0].clone();
-    let b7 = b8.mul(&h0[4]);
-    let b6 = b7.mul(&h1[5]);
-    let b5 = b6.mul(&h1[13]);
-    let b4 = b5.mul(&h0[15]);
-    let b3 = b4.mul(&h0[11]);
-    let b2 = b3.mul(&h1[10]);
-    let b1 = b2.mul(&h0[8]);
-    let m0 = r8.mul(&h0[1]);
-    let m12 = h0[2].mul(&h0[9]).mul(&b2);
-    let m5 = r1.mul(&b1);
-    let m1 = r2.mul(&b2);
-    let m9 = r3.mul(&b3);
-    let m11 = r4.mul(&b4);
-    let m15 = r5.mul(&b5);
-    let m14 = r6.mul(&b6);
-    let m6 = r7.mul(&b7);
-    let m4 = r8.mul(&b8);
-    let w: [Fp2<L>; N] = [
-        m0.clone(), m4.clone(), m1.clone(), m12.clone(), m4.clone(), m6.clone(), m5.clone(), m14.clone(), m1.clone(), m5.clone(), m9.clone(), m11.clone(), m12.clone(), m14.clone(), m11.clone(), m15.clone(),
-    ];
-    if w.iter().any(|x| bool::from(x.ct_is_zero())) {
-        return None;
-    }
-    let o = crate::hd::two_point::inverses_of_symmetric(&w);
-    if o.iter().any(|x| bool::from(x.ct_is_zero())) {
-        return None;
-    }
-    Some((o, w))
-}
-
-/// [`codomain_dual_null_projective`] for a codomain whose dual null point is
-/// fixed by `PI` (the paper's Proposition 5): `O` is computed on the ten orbit
-/// representatives and copied to the partners. The symmetry is checked, not
-/// assumed: for each pair `(a, PI[a])`, `O[a]` and `O[PI[a]]` are compared
-/// through one cross-multiplication of the tree's numerators and
-/// denominators, and any mismatch returns `None`, so that the caller falls
-/// back to the full computation.
-fn codomain_dual_null_symmetric<L: FpBackend>(
-    hsk: &[[Fp2<L>; N]; 4],
-) -> Option<([Fp2<L>; N], [Fp2<L>; N])> {
-    use crate::hd::two_point::{PI_PAIRS, PI_REPS, PI_REP_INDEX};
-    let (p_num, p_den) = dual_null_tree(hsk)?;
-    for &(a, b) in PI_PAIRS.iter() {
-        if !bool::from(p_num[a].mul(&p_den[b]).ct_equal(&p_num[b].mul(&p_den[a]))) {
-            return None;
-        }
-    }
-    let den: [Fp2<L>; 10] = core::array::from_fn(|i| p_den[PI_REPS[i]].clone());
-    let others_den = crate::hd::field::products_of_others(&den);
-    let o_reps: [Fp2<L>; 10] = core::array::from_fn(|i| p_num[PI_REPS[i]].mul(&others_den[i]));
-    let w_reps = crate::hd::field::products_of_others(&o_reps);
-    let o = core::array::from_fn(|a| o_reps[PI_REP_INDEX[a]].clone());
-    let w = core::array::from_fn(|a| w_reps[PI_REP_INDEX[a]].clone());
-    Some((o, w))
 }
 
 /// Reconstruct a codomain dual theta null point `O` from kernel points'
@@ -486,4 +383,20 @@ pub(crate) fn codomain_dual_null_and_inverse<L: FpBackend>(
         return Some((o, inv_o, zero_mask, has_zero));
     }
     None
+}
+
+#[cfg(test)]
+mod zero_divisor_tests {
+    use super::*;
+    use crate::P324_3 as P;
+
+    /// The image check applies stored weights: a vanishing one is `None`.
+    #[test]
+    fn stored_weights_with_a_zero_are_rejected() {
+        let p = ThetaPointDim4::<P>::new(core::array::from_fn(|_| Fp2::one()));
+        let mut w: [Fp2<P>; N] = core::array::from_fn(|_| Fp2::one());
+        assert!(apply_plain_image_checked(&w, &p).is_some());
+        w[7] = Fp2::zero();
+        assert!(apply_plain_image_checked(&w, &p).is_none());
+    }
 }

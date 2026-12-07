@@ -24,7 +24,6 @@
 
 use alloc::vec::Vec;
 
-use crate::hd::params::Scalar;
 use crate::ec::jacobian::{jac_add, jac_dbl, jac_dbl_ws};
 use crate::ec::{EcCurve, JacPoint};
 use crate::{Fp2, FpBackend};
@@ -40,22 +39,29 @@ use crate::hd::kani::{gluing_dim2_f1, gluing_dim2_f2};
 use crate::hd::point::ThetaPointDim4;
 use crate::hd::product_theta::product_theta_dim2to4;
 use crate::hd::profile::{NoProfiler, Profiler, SLOT_DIM2, SLOT_GLUING};
+use crate::hd::wide::W;
+use crate::hd::zero_trace;
 
-/// `[k]·P` on a Montgomery/Weierstrass curve for an arbitrary `Scalar` scalar,
+/// `[k]·P` on a Montgomery/Weierstrass curve for an arbitrary `u128` scalar,
 /// MSB-first double-and-add. `jac_add`/`jac_dbl` handle identity / `P=±Q`.
-pub fn jac_mul_u128<L: FpBackend>(p: &JacPoint<L>, k: Scalar, curve: &EcCurve<L>) -> JacPoint<L> {
-    if k.is_zero() {
+pub fn jac_mul_u128<L: FpBackend>(p: &JacPoint<L>, k: u128, curve: &EcCurve<L>) -> JacPoint<L> {
+    if k == 0 {
         return JacPoint::identity();
     }
-    let top = k.bits() - 1;
+    let top = 127 - k.leading_zeros();
     let mut acc = p.clone();
     for i in (0..top).rev() {
         acc = jac_dbl(&acc, curve);
-        if k.bit(i as u32) {
+        if (k >> i) & 1 == 1 {
             acc = jac_add(&acc, p, curve);
         }
     }
     acc
+}
+
+/// `[k] P` for a [`W`] scalar, MSB-first double-and-add.
+pub fn jac_mul_w<L: FpBackend>(p: &JacPoint<L>, k: &W, curve: &EcCurve<L>) -> JacPoint<L> {
+    crate::hd::challenge::jac_scalar_mul(p, &k.0, curve)
 }
 
 /// The doubling chain of a base point `B`: `2^i B` for `i` below `bits`,
@@ -87,11 +93,11 @@ impl<L: FpBackend> FixedBase<L> {
     /// binary form when the non-adjacent form would need `2^bits B`, which
     /// the table does not hold. The identity for `k = 0` and `B` itself for
     /// `k = 1`, as `jac_mul_u128`.
-    pub fn mul(&self, k: Scalar, curve: &EcCurve<L>) -> JacPoint<L> {
+    pub fn mul(&self, k: W, curve: &EcCurve<L>) -> JacPoint<L> {
         if k.is_zero() {
             return JacPoint::identity();
         }
-        if k == Scalar::ONE {
+        if k == W::ONE {
             return self.pts[0].clone();
         }
         let top = k.bits() as usize - 1;
@@ -107,10 +113,10 @@ impl<L: FpBackend> FixedBase<L> {
                     return self.mul_binary(k, curve);
                 }
                 let term = if rest.low_u64() & 3 == 3 {
-                    rest = rest + Scalar::ONE;
+                    rest = rest.wrapping_add(W::ONE);
                     self.pts[i].neg()
                 } else {
-                    rest = rest - Scalar::ONE;
+                    rest = rest.wrapping_sub(W::ONE);
                     self.pts[i].clone()
                 };
                 acc = Some(match acc {
@@ -125,11 +131,11 @@ impl<L: FpBackend> FixedBase<L> {
     }
 
     /// `[k] B` over the set bits of `k`.
-    fn mul_binary(&self, k: Scalar, curve: &EcCurve<L>) -> JacPoint<L> {
+    fn mul_binary(&self, k: W, curve: &EcCurve<L>) -> JacPoint<L> {
         let top = k.bits() as usize - 1;
         let mut acc = self.pts[top].clone();
         for i in (0..top).rev() {
-            if k.bit(i as u32) {
+            if k.bit(i) {
                 acc = jac_add(&acc, &self.pts[i], curve);
             }
         }
@@ -143,16 +149,16 @@ impl<L: FpBackend> FixedBase<L> {
 /// has order dividing `2^r`.
 #[allow(clippy::too_many_arguments)]
 pub fn point_matrix_product_k_fixed<L: FpBackend>(
-    m: &[[Scalar; 8]; 8],
+    m: &[[W; 8]; 8],
     tables: &[FixedBase<L>; 4],
-    lambda: Scalar,
-    mask: Scalar,
+    lambda: W,
+    mask: W,
     e1: &EcCurve<L>,
     e2: &EcCurve<L>,
 ) -> [TuplePoint4<L>; 4] {
-    let on_s = |w: Scalar| w.wrapping_mul(&lambda) & mask;
+    let on_s = |w: W| w.wrapping_mul(lambda) & mask;
     // [a] P + [b] Q with no addition when a scalar is zero (most entries are)
-    let sum = |ta: &FixedBase<L>, a: Scalar, tb: &FixedBase<L>, b: Scalar, e: &EcCurve<L>| {
+    let sum = |ta: &FixedBase<L>, a: W, tb: &FixedBase<L>, b: W, e: &EcCurve<L>| {
         if a.is_zero() {
             tb.mul(b, e)
         } else if b.is_zero() {
@@ -226,35 +232,35 @@ impl<L: FpBackend> TuplePoint4<L> {
 /// the rows act on `(P1,0,0,0),(0,P1,0,0),(0,0,R1,0),(0,0,0,R1),(P2,…),…`.
 #[allow(clippy::too_many_arguments)]
 pub fn point_matrix_product_k<L: FpBackend>(
-    m: &[[Scalar; 8]; 8],
+    m: &[[W; 8]; 8],
     p1: &JacPoint<L>,
     p2: &JacPoint<L>,
     r1: &JacPoint<L>,
     r2: &JacPoint<L>,
-    mask: Scalar,
+    mask: u128,
     e1: &EcCurve<L>,
     e2: &EcCurve<L>,
 ) -> [TuplePoint4<L>; 4] {
     core::array::from_fn(|jj| {
         let j = 4 + jj;
         let comp0 = jac_add(
-            &jac_mul_u128(p1, m[0][j] & mask, e1),
-            &jac_mul_u128(p2, m[4][j] & mask, e1),
+            &jac_mul_u128(p1, m[0][j].low_u128() & mask, e1),
+            &jac_mul_u128(p2, m[4][j].low_u128() & mask, e1),
             e1,
         );
         let comp1 = jac_add(
-            &jac_mul_u128(p1, m[1][j] & mask, e1),
-            &jac_mul_u128(p2, m[5][j] & mask, e1),
+            &jac_mul_u128(p1, m[1][j].low_u128() & mask, e1),
+            &jac_mul_u128(p2, m[5][j].low_u128() & mask, e1),
             e1,
         );
         let comp2 = jac_add(
-            &jac_mul_u128(r1, m[2][j] & mask, e2),
-            &jac_mul_u128(r2, m[6][j] & mask, e2),
+            &jac_mul_u128(r1, m[2][j].low_u128() & mask, e2),
+            &jac_mul_u128(r2, m[6][j].low_u128() & mask, e2),
             e2,
         );
         let comp3 = jac_add(
-            &jac_mul_u128(r1, m[3][j] & mask, e2),
-            &jac_mul_u128(r2, m[7][j] & mask, e2),
+            &jac_mul_u128(r1, m[3][j].low_u128() & mask, e2),
+            &jac_mul_u128(r2, m[7][j].low_u128() & mask, e2),
             e2,
         );
         TuplePoint4::new(comp0, comp1, comp2, comp3)
@@ -303,11 +309,11 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
         zero12: &[Fp2<L>; 4],
         m0: &[[u8; 4]; 4],
         e4: &Fp2<L>,
-        a1: Scalar,
-        a2: Scalar,
-        q: Scalar,
+        a1: W,
+        a2: W,
+        q: W,
         m: usize,
-        m1_full: &[[Scalar; 8]; 8],
+        m1_full: &[[W; 8]; 8],
         m_gluing_dim4: &[[i64; 8]; 8],
         dual: bool,
         e1: &EcCurve<L>,
@@ -341,11 +347,11 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
         zero12: &[Fp2<L>; 4],
         m0: &[[u8; 4]; 4],
         e4: &Fp2<L>,
-        a1: Scalar,
-        a2: Scalar,
-        q: Scalar,
+        a1: W,
+        a2: W,
+        q: W,
         m: usize,
-        m1_full: &[[Scalar; 8]; 8],
+        m1_full: &[[W; 8]; 8],
         m_gluing_dim4: &[[i64; 8]; 8],
         dual: bool,
         e1: &EcCurve<L>,
@@ -368,10 +374,10 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
         let n_dim4 = BaseChangeDim4::new(base_change_theta_dim4(m_gluing_dim4, e4), e4);
 
         // the dim-2 (2,2)-isogeny chain kernel B_K_dim2
-        let mask_mp2 = Scalar::mask((m + 2) as u32);
-        let a1r = a1 & mask_mp2;
-        let a2r = a2 & mask_mp2;
-        let (s1c, s2c) = (a1r << 1, a2r << 1);
+        let two_mp2 = 1u128 << (m + 2);
+        let a1r = a1.low_u128() % two_mp2;
+        let a2r = a2.low_u128() % two_mp2;
+        let (s1c, s2c) = (2 * a1r, 2 * a2r);
         let s1p = jac_mul_u128(p1_m, s1c, e1);
         let s2p = jac_mul_u128(p1_m, s2c, e1);
         let s1q = jac_mul_u128(q1_m, s1c, e1);
@@ -396,8 +402,9 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
         prof.add(SLOT_DIM2, t2 - t1);
 
         // the dim-4 gluing kernel B_K_dim4 = kernel_basis(M1, m+1, …)
-        let mask_mp3 = Scalar::mask((m + 3) as u32);
-        let lamb = crate::hd::kani::inverse_mod_pow2(q, mask_mp3); // inverse_mod(q, 2^{m+3})
+        let two_mp3 = 1u128 << (m + 3);
+        let mask_mp3 = two_mp3 - 1;
+        let lamb = q.inv_odd().low_u128() & mask_mp3; // inverse_mod(q, 2^{m+3})
         let lamb_s2 = jac_mul_u128(s2_m, lamb, e2);
         let b_k_dim4 =
             point_matrix_product_k(m1_full, p1_m, q1_m, r2_m, &lamb_s2, mask_mp3, e1, e2);
@@ -409,7 +416,7 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
         // Push each through the two dim-2 chains, product, base change → dim-4.
         let mut k8: Vec<ThetaPointDim4<L>> = Vec::with_capacity(5);
         for t in &l_k {
-            k8.push(self_eval_to_dim4(&isogenies_dim2, &n_dim4, t, e1, e2));
+            k8.push(self_eval_to_dim4(&isogenies_dim2, &n_dim4, t, e1, e2)?);
         }
         let k8_arr: [ThetaPointDim4<L>; 5] = core::array::from_fn(|i| k8[i].clone());
         let gluing_dim4 = GluingIsogenyDim4::from_kernel(&k8_arr, &GLUING_KERNEL_DIRS)?;
@@ -427,12 +434,6 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
             e1: e1.clone(),
             e2: e2.clone(),
         })
-    }
-
-    /// Whether an evaluation through this half-chain's gluing met a case where
-    /// Dartois's algorithm is undefined; the verifier then rejects.
-    pub fn failed(&self) -> bool {
-        self.isogenies_dim2.failed() || self.gluing_dim4.failed()
     }
 
     /// The gluing-chain codomain theta null point (`glue_codomain_null`).
@@ -467,6 +468,7 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
         let inv_dbc: [Fp2<L>; 16] = crate::hd::field::products_of_others(&dbc_null);
         let hs = hadamard(&pointwise_square(y.coords()));
         let q: [Fp2<L>; 16] = core::array::from_fn(|i| hs[i].mul(&inv_dbc[i])); // hadamard=false
+        zero_trace::vector(zero_trace::D4_SPLIT_PRE, &q);
 
         // product Am^2 coords, up to a scalar
         let q = match self.n_dim4.apply_inverse_scaled(&q) {
@@ -477,7 +479,10 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
             }
         };
 
+        zero_trace::vector(zero_trace::D4_SPLIT_PRODUCT, &q);
         let (q1, q2) = product_to_theta_points_dim4_dim2(&q)?;
+        zero_trace::vector(zero_trace::D4_SPLIT_FACTOR, &q1);
+        zero_trace::vector(zero_trace::D4_SPLIT_FACTOR, &q2);
         let q1h = hadamard2(&q1);
         let q2h = hadamard2(&q2);
         let tp1 = self.isogenies_dim2.dual_eval(&q1h)?;
@@ -492,19 +497,29 @@ impl<L: FpBackend> KaniGluingChainHalf<L> {
     }
 
     /// Evaluate the gluing chain on a `TuplePoint4` of the domain `E1²×E2²`,
-    /// returning the dim-4 theta image on the codomain.
-    pub fn evaluate(&self, p: &TuplePoint4<L>) -> ThetaPointDim4<L> {
-        let eval_p = self.split_eval(p);
-        let l_p_trans: [ThetaPointDim4<L>; 2] = core::array::from_fn(|k| {
-            let q = p.add(&self.l_trans[k], &self.e1, &self.e2);
-            self.split_eval(&q)
-        });
+    /// returning the dim-4 theta image on the codomain. `None` when a step
+    /// of the evaluation would divide by a vanishing value.
+    pub fn evaluate(&self, p: &TuplePoint4<L>) -> Option<ThetaPointDim4<L>> {
+        let eval_p = self.split_eval(p)?;
+        let q0 = p.add(&self.l_trans[0], &self.e1, &self.e2);
+        let q1 = p.add(&self.l_trans[1], &self.e1, &self.e2);
+        let l_p_trans: [ThetaPointDim4<L>; 2] = [self.split_eval(&q0)?, self.split_eval(&q1)?];
         self.gluing_dim4
             .special_image(&eval_p, &l_p_trans, &self.l_trans_ind)
     }
 
     /// dim4 → (dim2 × dim2) split, push through the dim-2 chain, product, base change.
-    fn split_eval(&self, p: &TuplePoint4<L>) -> ThetaPointDim4<L> {
+    /// [`Self::evaluate`] on four points, in order.
+    pub fn evaluate4(&self, p: &[TuplePoint4<L>; 4]) -> Option<[ThetaPointDim4<L>; 4]> {
+        Some([
+            self.evaluate(&p[0])?,
+            self.evaluate(&p[1])?,
+            self.evaluate(&p[2])?,
+            self.evaluate(&p[3])?,
+        ])
+    }
+
+    fn split_eval(&self, p: &TuplePoint4<L>) -> Option<ThetaPointDim4<L>> {
         self_eval_to_dim4(&self.isogenies_dim2, &self.n_dim4, p, &self.e1, &self.e2)
     }
 }
@@ -517,11 +532,13 @@ fn self_eval_to_dim4<L: FpBackend>(
     p: &TuplePoint4<L>,
     _e1: &EcCurve<L>,
     _e2: &EcCurve<L>,
-) -> ThetaPointDim4<L> {
+) -> Option<ThetaPointDim4<L>> {
     let a = TuplePoint::new(p.c[0].clone(), p.c[2].clone());
     let b = TuplePoint::new(p.c[1].clone(), p.c[3].clone());
-    let ta = chain.eval(&a);
-    let tb = chain.eval(&b);
+    let ta = chain.eval(&a)?;
+    let tb = chain.eval(&b)?;
     let prod = product_theta_dim2to4(&ta, &tb);
-    ThetaPointDim4::new(n_dim4.apply(&prod))
+    let image = n_dim4.apply(&prod);
+    zero_trace::vector(zero_trace::D4_SPLIT_EVAL, &image);
+    Some(ThetaPointDim4::new(image))
 }

@@ -80,33 +80,6 @@ impl<L: FpBackend> ThetaStructureDim4<L> {
     ///
     /// Returns `false` (and leaves the structure un-precomputed) if the
     /// structure does not support doubling (see [`Self::has_suitable_doubling`]).
-    /// [`Self::precompute`] for a null point fixed by `PI` (the paper's
-    /// Proposition 5): the two inverse vectors are computed on the ten orbit
-    /// representatives. Falls back to [`Self::precompute`] unless the null
-    /// point is exactly fixed by `PI`; when it is, its squared-theta vector is
-    /// too, since the Hadamard transform commutes with `PI`.
-    pub fn precompute_symmetric(&mut self) -> bool {
-        use crate::hd::two_point::{exactly_fixed_by_pi, hadamard_symmetric, inverses_of_symmetric};
-        if self.precomputed {
-            return true;
-        }
-        if !exactly_fixed_by_pi(self.null_point.coords()) {
-            return self.precompute();
-        }
-        let o = self.null_point.coords();
-        let sq: [Fp2<L>; N] = core::array::from_fn(|a| o[a].sqr());
-        let hso = hadamard_symmetric(&sq);
-        let suitable = o.iter().all(|c| !bool::from(c.ct_is_zero()))
-            && hso.iter().all(|c| !bool::from(c.ct_is_zero()));
-        if !suitable {
-            return false;
-        }
-        self.inv_null = inverses_of_symmetric(o);
-        self.inv_dual_sq = inverses_of_symmetric(&hso);
-        self.precomputed = true;
-        true
-    }
-
     pub fn precompute(&mut self) -> bool {
         if self.precomputed {
             return true;
@@ -125,6 +98,37 @@ impl<L: FpBackend> ThetaStructureDim4<L> {
         // inversion: the doubled point is the same up to a common scalar.
         self.inv_null = crate::hd::field::products_of_others(o);
         self.inv_dual_sq = crate::hd::field::products_of_others(&hso);
+        self.precomputed = true;
+        true
+    }
+
+    /// [`Self::precompute`] for a null point fixed by the permutation
+    /// [`PI`](crate::hd::two_point::PI) coordinate by coordinate (equal
+    /// values on each orbit, as the two-point step produces): the squares,
+    /// the Hadamard transform and the two sets of weights are computed on
+    /// the ten orbits. The caller guarantees the symmetry.
+    pub fn precompute_pi(&mut self) -> bool {
+        use crate::hd::two_point::{expand_orbits, hadamard_pi_assign, ORBIT_REPS};
+        if self.precomputed {
+            return true;
+        }
+        let o = self.null_point.coords();
+        let mut hso = o.clone();
+        for &a in ORBIT_REPS.iter() {
+            hso[a].sqr_assign();
+        }
+        hadamard_pi_assign(&mut hso);
+        let o10: [Fp2<L>; 10] = core::array::from_fn(|i| o[ORBIT_REPS[i]].clone());
+        let h10: [Fp2<L>; 10] = core::array::from_fn(|i| hso[ORBIT_REPS[i]].clone());
+        if o10
+            .iter()
+            .chain(h10.iter())
+            .any(|c| bool::from(c.ct_is_zero()))
+        {
+            return false;
+        }
+        self.inv_null = expand_orbits(&crate::hd::field::products_of_others(&o10));
+        self.inv_dual_sq = expand_orbits(&crate::hd::field::products_of_others(&h10));
         self.precomputed = true;
         true
     }
@@ -159,6 +163,7 @@ impl<L: FpBackend> ThetaStructureDim4<L> {
         pointwise_mul_assign(a, &self.inv_dual_sq);
         hadamard_assign(a);
         pointwise_mul_assign(a, &self.inv_null);
+        crate::hd::zero_trace::vector(crate::hd::zero_trace::D4_DOUBLE, a);
     }
 
     /// Iterated doubling: `P ↦ 2ⁿ·P`. Returns `P` unchanged for `n == 0`.
