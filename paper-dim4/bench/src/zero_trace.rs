@@ -94,6 +94,7 @@ impl Tally {
         for (mode, mode_name) in MODES {
             let opts = HdVerifyOptions {
                 kernel_points: mode,
+                light: false,
             };
             reset();
             let verdict = if hint_check {

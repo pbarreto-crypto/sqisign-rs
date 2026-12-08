@@ -36,6 +36,9 @@ op-counters = []
 # Measurement builds only (the paper's bench): a verifier entry that skips
 # the canonical-hint check, to count the encodings that check removes.
 instrument = ["compact"]
+# Lab: every field inversion by constant-time division steps
+# (Bernstein-Yang) instead of the exponentiation.
+divstep-inv = []
 
 [lints.rust]
 # `--cfg sqisign_portable`: the non-x86-64 field backend on x86-64, for tests.
