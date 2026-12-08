@@ -54,6 +54,10 @@ round2 = ["dep:sqisign-rs-r2"]
 # The Fp2 operation counts per phase (SECENG-2434); never in a session build.
 op-counters = ["sqisign-verify/op-counters"]
 instrument = ["sqisign-rs/instrument", "sqisign-verify/instrument"]
+# Every field inversion by constant-time division steps (Bernstein-Yang):
+# it changes every row, dimension 2 and signing included, so a session uses
+# it for all rows or for none.
+divstep-inv = ["sqisign-verify/divstep-inv"]
 
 [profile.release]
 lto = "fat"

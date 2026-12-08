@@ -95,6 +95,7 @@ impl Tally {
             let opts = HdVerifyOptions {
                 kernel_points: mode,
                 light: false,
+                skip_primality: false,
             };
             reset();
             let verdict = if hint_check {
