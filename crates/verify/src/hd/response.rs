@@ -48,6 +48,8 @@ pub struct ResponseRecovery<L: FpBackend> {
     /// `P_com`, the first point of the hinted basis of `E_com[2^f]` (the
     /// stage-6 input).
     pub p_com: JacPoint<L>,
+    /// `Q_com`, the second point of that basis.
+    pub q_com: JacPoint<L>,
     pub r_com: JacPoint<L>,
     pub s_com: JacPoint<L>,
     pub phi_rsp_r_com: JacPoint<L>,
@@ -203,6 +205,7 @@ pub fn recover_response_prof<L: HdLevel, P: Profiler>(
         d,
         w_com,
         p_com,
+        q_com,
         r_com,
         s_com,
         phi_rsp_r_com,

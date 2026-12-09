@@ -46,6 +46,8 @@ pub mod compact;
 pub mod id2iso;
 pub mod mp;
 pub mod precomp;
+#[cfg(feature = "prism4d")]
+pub mod prism4d;
 pub mod quat;
 pub mod sqisign;
 

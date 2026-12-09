@@ -70,11 +70,11 @@ pub struct CompactPublicKey<L: HdLevel> {
 pub struct CompactSecretKey<L: HdLevel, const N: usize> {
     /// `E_pk`, for the size-checked encoding of the key (unused by signing).
     #[allow(dead_code)]
-    curve: EcCurve<L>,
-    secret_ideal: QuatIdeal<N>,
+    pub(crate) curve: EcCurve<L>,
+    pub(crate) secret_ideal: QuatIdeal<N>,
     /// `M_sk`: coordinates in `τ(B_0)` of a point given in the hinted basis
     /// of `E_pk[2^f]`, modulo `2^f`.
-    mat_bpkcan_to_bpk0: Mat2x2<N>,
+    pub(crate) mat_bpkcan_to_bpk0: Mat2x2<N>,
 }
 
 impl<L: HdLevel, const N: usize> Zeroize for CompactSecretKey<L, N> {
@@ -127,14 +127,14 @@ const MAX_RESPONSE_TRIES: usize = 4096;
 /// bound is reached only on a broken entropy source or key.
 const MAX_COMMITMENTS: usize = 64;
 
-fn seeded(entropy: &mut impl Rng, dom: &[u8; 3]) -> Option<ShakeRng> {
+pub(crate) fn seeded(entropy: &mut impl Rng, dom: &[u8; 3]) -> Option<ShakeRng> {
     let mut seed = Zeroizing::new([0u8; 48]);
     entropy.fill(&mut *seed).then_some(())?;
     Some(ShakeRng::new(&*seed, dom))
 }
 
 /// The hinted basis of `E[2^f]` as an x-only basis, with its hints.
-fn hinted_basis<L: HdLevel>(curve: &EcCurve<L>) -> Option<(EcBasis<L>, u32, u32)> {
+pub(crate) fn hinted_basis<L: HdLevel>(curve: &EcCurve<L>) -> Option<(EcBasis<L>, u32, u32)> {
     let (hp, hq) = canonical_hints::<L>(&curve.a)?;
     let (p, q) = hd_torsion_basis::<L>(&curve.a, hp, hq)?;
     let pmq = jac_add(&p, &q.neg(), curve);
@@ -205,7 +205,7 @@ pub fn compact_public_key_to_bytes<L: HdLevel>(
 }
 
 /// The low 192 bits of a non-negative `x`.
-fn to_w<const N: usize>(x: &Ibz<N>) -> W {
+pub(crate) fn to_w<const N: usize>(x: &Ibz<N>) -> W {
     let mut all = [0u64; 64];
     x.to_digits(&mut all[..N.min(64)]);
     W([all[0], all[1], all[2]])

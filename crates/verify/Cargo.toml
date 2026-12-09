@@ -30,6 +30,10 @@ default = []
 std = ["sha3/std"]
 # The dimension-4 compact format (experimental, levels I, III, V): allocates.
 compact = []
+# PRISM-4D exploration (level I only): a hash-and-sign variant on the
+# dimension-4 verifier. It changes the level I embedding parameters, so the
+# compact format's own tests do not apply under it.
+prism4d = ["compact"]
 # Counters of the Fp2 operations, read by the phase profiler (SECENG-2434);
 # measurement builds only: one atomic increment per field operation.
 op-counters = []

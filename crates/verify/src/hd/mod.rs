@@ -63,6 +63,8 @@ pub mod nqr_rule;
 mod nqr_tables_p324_3;
 pub mod params;
 pub mod point;
+#[cfg(feature = "prism4d")]
+pub mod prism4d;
 pub mod product_theta;
 pub mod profile;
 pub mod response;
@@ -123,6 +125,11 @@ pub use self_contained::{
     hd_verify_profiled, hd_verify_profiled_full, hd_verify_profiled_record, hd_verify_with,
     middle_fixed_by_involution, permute_varpi, HalfChains, HdCodomains, HdKernelSetup, HdSignature,
     HdVerifyOptions, HdVerifyReport, KernelPoints, MAX_GLUING_M, VARPI,
+};
+#[cfg(feature = "prism4d")]
+pub use self_contained::{
+    prism4d_check, prism4d_check_action, prism4d_check_profiled, prism4d_middle_null, ActionCheck,
+    Prism4dInput,
 };
 pub use strategy::{
     optimised_strategy, run_strategy_chain, run_strategy_chain_prof, StrategyChain,

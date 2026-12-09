@@ -66,9 +66,20 @@ fn small_table<L: FpBackend>(t: &'static [u16; 20]) -> [Fp2<L>; 20] {
 
 impl HdLevel for P324_3 {
     const LAMBDA: u32 = 128;
+    #[cfg(not(feature = "prism4d"))]
     const E_EMBED: u32 = 174;
+    #[cfg(not(feature = "prism4d"))]
     const R: u32 = 89;
+    #[cfg(not(feature = "prism4d"))]
     const E1: u32 = 87;
+    // PRISM-4D: e = 2 (λ + 64)/2 + 4, so that a_1, a_2 < 2^(e/2 − 1) carry
+    // λ + 64 digest bits: e = 196, 260, 324 at the three levels.
+    #[cfg(feature = "prism4d")]
+    const E_EMBED: u32 = 196;
+    #[cfg(feature = "prism4d")]
+    const R: u32 = 100;
+    #[cfg(feature = "prism4d")]
+    const E1: u32 = 98;
     const FP2_BYTES: usize = 82;
     const CHALLENGE_BYTES: usize = 16;
     fn nqr_table() -> [Fp2<Self>; 20] {
@@ -81,9 +92,18 @@ impl HdLevel for P324_3 {
 
 impl HdLevel for P500_27 {
     const LAMBDA: u32 = 192;
+    #[cfg(not(feature = "prism4d"))]
     const E_EMBED: u32 = 264;
+    #[cfg(not(feature = "prism4d"))]
     const R: u32 = 134;
+    #[cfg(not(feature = "prism4d"))]
     const E1: u32 = 132;
+    #[cfg(feature = "prism4d")]
+    const E_EMBED: u32 = 260;
+    #[cfg(feature = "prism4d")]
+    const R: u32 = 132;
+    #[cfg(feature = "prism4d")]
+    const E1: u32 = 130;
     const FP2_BYTES: usize = 128;
     const CHALLENGE_BYTES: usize = 24;
     fn nqr_table() -> [Fp2<Self>; 20] {
@@ -96,9 +116,18 @@ impl HdLevel for P500_27 {
 
 impl HdLevel for P664_17 {
     const LAMBDA: u32 = 256;
+    #[cfg(not(feature = "prism4d"))]
     const E_EMBED: u32 = 346;
+    #[cfg(not(feature = "prism4d"))]
     const R: u32 = 175;
+    #[cfg(not(feature = "prism4d"))]
     const E1: u32 = 173;
+    #[cfg(feature = "prism4d")]
+    const E_EMBED: u32 = 324;
+    #[cfg(feature = "prism4d")]
+    const R: u32 = 164;
+    #[cfg(feature = "prism4d")]
+    const E1: u32 = 162;
     const FP2_BYTES: usize = 168;
     const CHALLENGE_BYTES: usize = 32;
     fn nqr_table() -> [Fp2<Self>; 20] {
@@ -116,8 +145,11 @@ pub const MAX_SIG_WIRE_BYTES: usize = sig_wire_bytes::<P664_17>();
 /// The largest public key of the implemented levels.
 pub const MAX_PK_WIRE_BYTES: usize = pk_wire_bytes::<P664_17>();
 
+#[cfg(not(feature = "prism4d"))]
 const _: () = assert!(sig_wire_bits::<P324_3>() == 1107 && sig_wire_bytes::<P324_3>() == 139);
+#[cfg(not(feature = "prism4d"))]
 const _: () = assert!(sig_wire_bits::<P500_27>() == 1690 && sig_wire_bytes::<P500_27>() == 212);
+#[cfg(not(feature = "prism4d"))]
 const _: () = assert!(sig_wire_bits::<P664_17>() == 2223 && sig_wire_bytes::<P664_17>() == 278);
 const _: () = assert!(pk_wire_bytes::<P324_3>() == 84);
 const _: () = assert!(pk_wire_bytes::<P500_27>() == 130);

@@ -212,6 +212,8 @@ struct Setup<L: FpBackend> {
     points_m: [JacPoint<L>; 4],
     /// The full `2^e`-torsion commitment basis point `P_com` (stage-6 input `T`).
     p_com: JacPoint<L>,
+    /// The second point `Q_com` of that basis.
+    q_com: JacPoint<L>,
     /// `lambda = q^-1 mod 2^r`.
     lambda: W,
     /// The doubling chains of `R_com`, `S_com`, `phi R` and `phi S`, the
@@ -528,6 +530,7 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
     // derived (the same hinted basis was computed a second time here before
     // SECENG-2428).
     let p_com = rsp.p_com.clone();
+    let q_com = rsp.q_com.clone();
     let t3 = prof.now();
     prof.add(SLOT_SETUP, t3 - t1);
 
@@ -580,6 +583,7 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
         e_chal,
         points_m,
         p_com,
+        q_com,
         lambda,
         tables,
         zero12,
@@ -1099,4 +1103,329 @@ mod zero_divisor_tests {
         assert_eq!(r.err(), Some(HdReject::CanonicalCom));
         assert!(inv_checked(&Fp2::<P>::one()).is_some());
     }
+}
+
+// PRISM-4D (exploration): the same chain on E_vk^2 x E_sig^2, with the two
+// squares given by the caller (they come from the hash) and no challenge
+// isogeny. `E_vk` plays the commitment curve's part and `E_sig` the
+// challenge curve's.
+
+/// The inputs of [`prism4d_check`]: the two curves with their hints, the
+/// three transmitted scalars of the action of `σ: E_vk → E_sig` on the
+/// hinted bases at order `2^r`, the two squares and the degree
+/// `q = 2^e − a_1^2 − a_2^2`.
+#[cfg(feature = "prism4d")]
+pub struct Prism4dInput<L: FpBackend> {
+    pub a_vk: Fp2<L>,
+    pub hint_vk_p: u32,
+    pub hint_vk_q: u32,
+    pub a_sig: Fp2<L>,
+    pub hint_sig_p: u32,
+    pub hint_sig_q: u32,
+    pub resp_a: W,
+    pub resp_b: W,
+    pub resp_c_or_d: W,
+    /// `a_1`, odd.
+    pub a1: W,
+    /// `a_2`, even and not zero.
+    pub a2: W,
+    pub q: U6,
+    /// Whether `A(E_sig)` must be the canonical Montgomery coefficient of
+    /// its curve and `j(E_sig)` neither 0 nor 1728. `false` only in the
+    /// experiment that counts the encodings these rules remove.
+    pub strict_model: bool,
+}
+
+/// The setup of the chain from a [`Prism4dInput`]: [`build_setup_prof`]
+/// with the hinted basis of `E_sig` in place of the challenge recovery and
+/// the given squares in place of the norm equation.
+#[cfg(feature = "prism4d")]
+fn build_setup_prism4d<L: HdLevel>(
+    inp: &Prism4dInput<L>,
+    light: bool,
+) -> Result<Setup<L>, HdReject> {
+    use crate::hd::basis::hd_torsion_basis;
+    use crate::hd::challenge::{jac_dbl_iter, ChallengeRecovery};
+    use crate::hd::response::recover_response;
+
+    for (a, hp, hq) in [
+        (&inp.a_vk, inp.hint_vk_p, inp.hint_vk_q),
+        (&inp.a_sig, inp.hint_sig_p, inp.hint_sig_q),
+    ] {
+        if canonical_hints::<L>(a) != Some((hp, hq)) {
+            return Err(HdReject::NonCanonicalHint);
+        }
+    }
+    // a_1 odd, a_2 even and not zero, q = 2^e − a_1^2 − a_2^2 positive
+    if !inp.a1.is_odd() || inp.a2.is_odd() || inp.a2.is_zero() {
+        return Err(HdReject::NormEquation);
+    }
+    let (a1u, a2u) = (U6::from_w(&inp.a1), U6::from_w(&inp.a2));
+    let sum = a1u.wrapping_mul(&a1u).wrapping_add(&a2u.wrapping_mul(&a2u));
+    let two_e = U6::pow2(L::E_EMBED);
+    if inp.a1.bits() > L::E_EMBED / 2 - 1
+        || inp.a2.bits() > L::E_EMBED / 2 - 1
+        || two_e.wrapping_sub(&sum) != inp.q
+    {
+        return Err(HdReject::NormEquation);
+    }
+    let m = inp.a2.trailing_zeros() as usize;
+    if m > MAX_GLUING_M {
+        return Err(HdReject::GluingBound);
+    }
+
+    // the hinted basis of E_sig at order 2^r, and its pairing
+    let mut e_chal = EcCurve::<L>::from_a(&inp.a_sig).ok_or(HdReject::BadCurve)?;
+    e_chal.normalize_a24();
+    let (p_sig, q_sig) = hd_torsion_basis::<L>(&inp.a_sig, inp.hint_sig_p, inp.hint_sig_q)
+        .ok_or(HdReject::BadCurve)?;
+    let rescale = (L::TWO_ADIC_EXPONENT - L::R) as usize;
+    let p_resc = jac_dbl_iter(&p_sig, rescale, &e_chal);
+    let q_resc = jac_dbl_iter(&q_sig, rescale, &e_chal);
+    if inp.strict_model {
+        // j(E_sig) not in {0, 1728}: the automorphisms of E_sig are ±1
+        let j = e_chal.j_inv();
+        if bool::from(j.ct_is_zero()) || bool::from(j.ct_equal(&Fp2::<L>::from_small(1728))) {
+            return Err(HdReject::BadCurve);
+        }
+        // A(E_sig) is the canonical one of the six Montgomery coefficients
+        // (NormalizeMontgomery from a point of order 4 not above (0, 0))
+        let quarter = (L::R - 2) as usize;
+        let mut t = jac_dbl_iter(&p_resc, quarter, &e_chal);
+        if bool::from(jac_dbl(&t, &e_chal).x.ct_is_zero()) {
+            t = jac_dbl_iter(&q_resc, quarter, &e_chal);
+        }
+        let (canon, _) =
+            crate::ec::normalize::ec_theta_to_montgomery(&t.to_xz()).ok_or(HdReject::BadCurve)?;
+        if !bool::from(canon.a.ct_equal(&inp.a_sig)) {
+            return Err(HdReject::BadCurve);
+        }
+    }
+    let pmq = jac_add(&p_resc, &q_resc.neg(), &e_chal);
+    let w_chal = crate::ec::pairing::weil(
+        L::R,
+        &p_resc.to_xz(),
+        &q_resc.to_xz(),
+        &pmq.to_xz(),
+        &mut e_chal,
+    );
+    let mut w = w_chal.clone();
+    for _ in 0..L::R - 1 {
+        w = w.sqr();
+    }
+    if !bool::from(w.ct_equal(&Fp2::<L>::one().neg())) {
+        return Err(HdReject::PairingOrder);
+    }
+    let chal = ChallengeRecovery {
+        e_chal: e_chal.clone(),
+        w_chal,
+        p_chal_resc: p_resc,
+        q_chal_resc: q_resc,
+    };
+    let q4 = inp.q.low_w();
+    let rsp = recover_response::<L>(
+        &chal,
+        &inp.a_vk,
+        inp.hint_vk_p,
+        inp.hint_vk_q,
+        ResponseScalars {
+            a: inp.resp_a,
+            b: inp.resp_b,
+            c_or_d: inp.resp_c_or_d,
+            q: q4,
+        },
+    )
+    .ok_or(HdReject::ResponseRecovery)?;
+
+    let (a1, a2) = (inp.a1, inp.a2);
+    let lamb4 = q4.low_u64() & 3;
+    let mut e_com = EcCurve::<L>::from_a(&inp.a_vk).ok_or(HdReject::BadCurve)?;
+    e_com.normalize_a24();
+    let p_com = rsp.p_com.clone();
+    let q_com = rsp.q_com.clone();
+    let lambda = q4.inv_odd() & W::mask(L::R);
+    let bits = L::R as usize + 1;
+    let tables = [
+        FixedBase::new(&rsp.r_com, bits, &e_com),
+        FixedBase::new(&rsp.s_com, bits, &e_com),
+        FixedBase::new(&rsp.phi_rsp_r_com, bits, &e_chal),
+        FixedBase::new(&rsp.phi_rsp_s_com, bits, &e_chal),
+    ];
+    let to4 = (L::R - 2) as usize;
+    let p1_4 = tables[0].pts[to4].clone();
+    let q1_4 = tables[1].pts[to4].clone();
+    let (t1, t2, mt) = make_canonical(&p1_4, &q1_4, &mut e_com).ok_or(HdReject::CanonicalCom)?;
+    let r2_4 = tables[2].pts[to4].clone();
+    let mut s2_4 = tables[3].pts[to4].clone();
+    if lamb4 == 3 {
+        s2_4 = jac_add(&jac_dbl(&s2_4, &e_chal), &s2_4, &e_chal);
+    }
+    let (u1, _u2, mu) = make_canonical(&r2_4, &s2_4, &mut e_chal).ok_or(HdReject::CanonicalChal)?;
+    let (w_num, w_den) = crate::hd::canonical::weil4(&t1, &t2, &mut e_com);
+    if bool::from(w_den.ct_is_zero()) {
+        return Err(HdReject::CanonicalCom);
+    }
+    let e4 = inv_checked(&w_num)
+        .ok_or(HdReject::CanonicalCom)?
+        .mul(&w_den);
+    let zero12 = product_theta_dim2(
+        &dim1_null(&t1).ok_or(HdReject::CanonicalCom)?,
+        &dim1_null(&u1).ok_or(HdReject::CanonicalChal)?,
+    );
+    let m0 = m0_from_canon(&mt, &mu);
+    let k = (L::R - 3 - m as u32) as usize;
+    let points_m: [JacPoint<L>; 4] = core::array::from_fn(|i| tables[i].pts[k].clone());
+    Ok(Setup {
+        e_com,
+        e_chal,
+        points_m,
+        p_com,
+        q_com,
+        lambda,
+        tables,
+        zero12,
+        m0,
+        e4,
+        a1,
+        a2,
+        q4,
+        m,
+        light,
+    })
+}
+
+/// The dimension-4 check of a PRISM-4D signature: the chain on
+/// `E_vk^2 × E_sig^2` embeds an isogeny `E_vk → E_sig` of degree `q` with
+/// the transmitted action. The caller has derived `a_1`, `a_2` and `q` from
+/// the hash and tested that `q` is prime.
+#[cfg(feature = "prism4d")]
+pub fn prism4d_check<L: HdLevel>(
+    inp: &Prism4dInput<L>,
+    opts: &HdVerifyOptions,
+) -> Result<(), HdReject> {
+    let setup = build_setup_prism4d(inp, opts.light)?;
+    self_derived_check(&setup, opts, &mut NoProfiler).0
+}
+
+/// [`prism4d_check`] timed per phase, as [`hd_verify_profiled`].
+#[cfg(feature = "prism4d")]
+pub fn prism4d_check_profiled<L: HdLevel>(
+    inp: &Prism4dInput<L>,
+    opts: &HdVerifyOptions,
+    clock: &dyn Fn() -> u64,
+) -> (Result<(), HdReject>, [u64; SLOTS]) {
+    let setup = match build_setup_prism4d(inp, opts.light) {
+        Ok(s) => s,
+        Err(e) => return (Err(e), [0; SLOTS]),
+    };
+    let mut prof = CycleProfiler::new(clock);
+    let (verdict, _) = self_derived_check(&setup, opts, &mut prof);
+    (verdict, prof.slots)
+}
+
+/// The theta null point of the last codomain of the first half-chain for
+/// a [`Prism4dInput`], before any test on it. For experiments on the theta
+/// structure in the middle; not part of verification.
+#[cfg(feature = "prism4d")]
+pub fn prism4d_middle_null<L: HdLevel>(
+    inp: &Prism4dInput<L>,
+    opts: &HdVerifyOptions,
+) -> Option<ThetaPointDim4<L>> {
+    let s = build_setup_prism4d(inp, opts.light).ok()?;
+    let mask = W::mask(L::R);
+    let m1 = starting_symplectic_matrix_f1(s.a1, s.a2, s.q4, mask)?;
+    let mg1 = gluing_bc_dim4_f1(s.a1, s.a2, s.q4, s.m, &m1);
+    let (_, sc1, _) = run_half(&s, &m1, &mg1, false, opts.kernel_points, &mut NoProfiler)?;
+    sc1.last_codomain().cloned()
+}
+
+/// Which comparison of the third component of the image the experiment of
+/// [`prism4d_check_action`] adds to the verifier with one half-chain.
+#[cfg(feature = "prism4d")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionCheck {
+    /// None: the verifier as it is.
+    None,
+    /// The third component of `F(R_0, 0, 0, 0)`, times `2^(f−r)`, against
+    /// `±τ(R)`.
+    OnePoint,
+    /// That, and the same for `(S_0, 0, 0, 0)` against `±τ(S)`.
+    TwoPoints,
+}
+
+/// `F(T, 0, 0, 0)` from the first half-chain alone, as [`one_half_image`].
+#[cfg(feature = "prism4d")]
+fn one_half_image_of<L: HdLevel>(
+    s: &Setup<L>,
+    t: &JacPoint<L>,
+    chain1: &KaniGluingChainHalf<L>,
+    sc1: &StrategyChain<L>,
+) -> Option<TuplePoint4<L>> {
+    let id = JacPoint::<L>::identity();
+    let t4 = TuplePoint4::new(t.clone(), id.clone(), id.clone(), id);
+    let mut pt = chain1.evaluate(&t4)?;
+    for inv in &sc1.image_precomp {
+        pt = apply_plain_image_checked(inv, &pt)?;
+    }
+    eval_f2_dual(chain1, &sc1.codomains, &permute_varpi(&pt), s.light)
+}
+
+/// The verifier with one half-chain on a [`Prism4dInput`], with the
+/// comparison of the third component of the image that `action` names:
+/// the transmitted action is then checked against the embedded isogeny on
+/// the whole `2^r`-torsion and not only on the kernel's. For measuring
+/// what that comparison costs and what it rejects.
+#[cfg(feature = "prism4d")]
+pub fn prism4d_check_action<L: HdLevel>(
+    inp: &Prism4dInput<L>,
+    kernel_points: KernelPoints,
+    action: ActionCheck,
+    light: bool,
+) -> Result<(), HdReject> {
+    let s = build_setup_prism4d(inp, light)?;
+    let mask = W::mask(L::R);
+    let m1 = starting_symplectic_matrix_f1(s.a1, s.a2, s.q4, mask).ok_or(HdReject::ChainFailed)?;
+    let mg1 = gluing_bc_dim4_f1(s.a1, s.a2, s.q4, s.m, &m1);
+    let (chain1, sc1, _) = run_half(&s, &m1, &mg1, false, kernel_points, &mut NoProfiler)
+        .ok_or(HdReject::ChainFailed)?;
+    let c1 = sc1.last_codomain().ok_or(HdReject::ChainFailed)?;
+    if !middle_fixed_by_involution(c1) {
+        return Err(HdReject::MiddleCodomainMismatch);
+    }
+    let rescale = (L::TWO_ADIC_EXPONENT - L::R) as usize;
+    // tau(R) and tau(S): the top entries of the doubling tables of the base points
+    let (tau_r, tau_s) = (&s.tables[2].pts[0], &s.tables[3].pts[0]);
+
+    let ft = one_half_image_of(&s, &s.p_com, &chain1, &sc1).ok_or(HdReject::HdImageMismatch)?;
+    let (a1p, a2p) = if s.light {
+        let mut e = s.e_com.clone();
+        let base = s.p_com.to_xz();
+        let lift = |k: &W, e: &mut EcCurve<L>| {
+            let p = crate::ec::point::ec_mul(&base, &k.0, L::R as usize, e);
+            JacPoint::new(p.x.mul(&p.z), Fp2::<L>::one(), p.z)
+        };
+        (lift(&s.a1, &mut e), lift(&s.a2, &mut e))
+    } else {
+        (
+            jac_mul_w(&s.p_com, &s.a1, &s.e_com),
+            jac_mul_w(&s.p_com, &s.a2, &s.e_com),
+        )
+    };
+    if !image_matches(&ft, &a1p, &a2p) {
+        return Err(HdReject::HdImageMismatch);
+    }
+    if action != ActionCheck::None {
+        let third = crate::hd::challenge::jac_dbl_iter(&ft.c[2], rescale, &s.e_chal);
+        if is_identity(&third) || !x_eq(&third, tau_r) {
+            return Err(HdReject::HdImageMismatch);
+        }
+    }
+    if action == ActionCheck::TwoPoints {
+        let ft = one_half_image_of(&s, &s.q_com, &chain1, &sc1).ok_or(HdReject::HdImageMismatch)?;
+        let third = crate::hd::challenge::jac_dbl_iter(&ft.c[2], rescale, &s.e_chal);
+        if is_identity(&third) || !x_eq(&third, tau_s) {
+            return Err(HdReject::HdImageMismatch);
+        }
+    }
+    Ok(())
 }
