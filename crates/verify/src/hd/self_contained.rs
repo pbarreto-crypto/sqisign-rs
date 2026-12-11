@@ -22,7 +22,8 @@
 use alloc::vec::Vec;
 
 use crate::ec::jacobian::{jac_add, jac_dbl};
-use crate::ec::{EcCurve, JacPoint};
+use crate::ec::pairing::{fp2_dlog_2e, weil};
+use crate::ec::{EcCurve, JacPoint, MAX_ORDER_WORDS};
 use crate::fp::{Fp2, FpBackend};
 
 use super::params::HdLevel;
@@ -33,7 +34,7 @@ use crate::hd::arith::{hadamard, pointwise_square};
 use crate::hd::basis::canonical_hints;
 use crate::hd::canonical::make_canonical;
 use crate::hd::chain::middle_codomain_matches;
-use crate::hd::challenge::{recover_challenge_light_prof, recover_challenge_prof};
+use crate::hd::challenge::{jac_dbl_iter, recover_challenge_light_prof, recover_challenge_prof};
 use crate::hd::field::inv_checked;
 use crate::hd::gluing_chain::{
     jac_mul_w, point_matrix_product_k_fixed, point_matrix_product_k_fixed_paired, FixedBase,
@@ -109,6 +110,20 @@ pub struct HdVerifyOptions {
     /// the test accepts, this accepts only signatures with a composite
     /// `2^e - q` on which Cornacchia's algorithm still succeeds.
     pub skip_primality: bool,
+}
+
+/// What the verifier does with the image of `(P_com, 0, 0, 0)` once the
+/// middle test has passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageRule {
+    /// Compare its first two components with `a1 P_com` and `a2 P_com`: the
+    /// compact format.
+    Check,
+    /// Do not compute it: the fast verifier of the aggressive format.
+    Skip,
+    /// Recover from it the integers `(b1, b2)` of the response and compare:
+    /// the strict verifier of the aggressive format.
+    Recover,
 }
 
 /// How many half-chains the verifier computes.
@@ -214,6 +229,10 @@ struct Setup<L: FpBackend> {
     p_com: JacPoint<L>,
     /// The second point `Q_com` of that basis.
     q_com: JacPoint<L>,
+    /// `S_com = 2^(f - r) Q_com` and `e(R_com, S_com)`, for the strict
+    /// verifier of the aggressive format.
+    s_com: JacPoint<L>,
+    w_com: Fp2<L>,
     /// `lambda = q^-1 mod 2^r`.
     lambda: W,
     /// The doubling chains of `R_com`, `S_com`, `phi R` and `phi S`, the
@@ -355,15 +374,15 @@ fn eval_f2_dual<L: HdLevel>(
     chain2.splitting_eval(&ThetaPointDim4::new(coords))
 }
 
-/// Stage 6 - the HD-image check. Evaluate `T = (P_com, 0, 0, 0)` through
-/// `F = F2 ∘ F1` and verify `F(T) = (±a₁·P_com, ±a₂·P_com, *, 0_{E_chal})`.
-fn hd_image_check<L: HdLevel>(
+/// Stage 6 - the HD-image. `T = (P_com, 0, 0, 0)` through `F = F2 ∘ F1`,
+/// each component up to its sign.
+fn hd_image_point<L: HdLevel>(
     s: &Setup<L>,
     chain1: &KaniGluingChainHalf<L>,
     sc1: &StrategyChain<L>,
     chain2: &KaniGluingChainHalf<L>,
     sc2: &StrategyChain<L>,
-) -> Option<bool> {
+) -> Option<TuplePoint4<L>> {
     let id = JacPoint::<L>::identity();
     let t4 = TuplePoint4::new(s.p_com.clone(), id.clone(), id.clone(), id);
 
@@ -375,11 +394,112 @@ fn hd_image_check<L: HdLevel>(
         pt = apply_plain_image_checked(inv, &pt)?;
     }
     // F2 = F2_dual.dual(): pt is on C1 = Hadamard(C2).
-    let ft = eval_f2_dual(chain2, &sc2.codomains, &pt, s.light)?;
+    eval_f2_dual(chain2, &sc2.codomains, &pt, s.light)
+}
 
-    let a1p = jac_mul_w(&s.p_com, &s.a1, &s.e_com);
-    let a2p = jac_mul_w(&s.p_com, &s.a2, &s.e_com);
-    Some(image_matches(&ft, &a1p, &a2p))
+/// The image condition `F(T) = (±i1·P_com, ±i2·P_com, *, 0_{E_chal})` for
+/// two integers below `2^r`; `xonly` computes their multiples of `P_com`
+/// with x-only ladders.
+fn image_has_integers<L: HdLevel>(
+    s: &Setup<L>,
+    ft: &TuplePoint4<L>,
+    i1: &W,
+    i2: &W,
+    xonly: bool,
+) -> bool {
+    let (a1p, a2p) = if xonly {
+        // The image condition compares x-coordinates only: x-only ladders,
+        // returned as Jacobian triples (X Z : 1 : Z) with the same affine x.
+        let mut e = s.e_com.clone();
+        let base = s.p_com.to_xz();
+        let lift = |k: &W, e: &mut EcCurve<L>| {
+            let p = crate::ec::point::ec_mul(&base, &k.0, L::R as usize, e);
+            JacPoint::new(p.x.mul(&p.z), Fp2::<L>::one(), p.z)
+        };
+        (lift(i1, &mut e), lift(i2, &mut e))
+    } else {
+        (
+            jac_mul_w(&s.p_com, i1, &s.e_com),
+            jac_mul_w(&s.p_com, i2, &s.e_com),
+        )
+    };
+    image_matches(ft, &a1p, &a2p)
+}
+
+/// The integers of the strict verifier of the aggressive format, from the
+/// image `F(T)` of `T = (P_com, 0, 0, 0)` and the label `c = s.a2`.
+///
+/// An honest image is `(±b1·P_com, ±b2·P_com, *, 0)` with `b1` odd,
+/// `b1² + b2² < 2^e` and `b2 ≡ ±c·b1 (mod 2^(r−1))`. So `b1` is read modulo
+/// `2^r`, up to its sign, from one pairing: with `R = 2^(f−r) P_com` and
+/// `S = 2^(f−r) Q_com`, `e(2^(f−r) F(T)_0, S) = e(R, S)^(±b1)`. Both
+/// integers are below `2^(r−2)` in absolute value, so the residues fix them;
+/// the image condition is then tested with them, at the full order `2^f`.
+/// `None` when no such integers exist.
+fn recover_integers<L: HdLevel>(s: &Setup<L>, ft: &TuplePoint4<L>, xonly: bool) -> Option<(W, W)> {
+    let r = L::R;
+    let zero = |c: &Fp2<L>| bool::from(c.ct_is_zero());
+    let mut e_com = s.e_com.clone();
+    let t = jac_dbl_iter(&ft.c[0], (L::TWO_ADIC_EXPONENT - r) as usize, &e_com);
+    if zero(&t.z) {
+        return None;
+    }
+    let diff = jac_add(&t, &s.s_com.neg(), &e_com);
+    if zero(&diff.z) {
+        return None;
+    }
+    let w = weil(r, &t.to_xz(), &s.s_com.to_xz(), &diff.to_xz(), &mut e_com);
+    let w_com_inv = inv_checked(&s.w_com)?;
+    let mut scal = [0u64; MAX_ORDER_WORDS];
+    fp2_dlog_2e(&mut scal[..L::ORDER_WORDS], &w, &w_com_inv, r)?;
+    let mask = W::mask(r);
+    let x = W::from_limbs(&scal[..L::ORDER_WORDS]) & mask;
+    // the representatives of least absolute value, made nonnegative
+    let b1 = if x.bit(r as usize - 1) {
+        x.wrapping_neg() & mask
+    } else {
+        x
+    };
+    if !b1.is_odd() {
+        return None;
+    }
+    let half = W::mask(r - 1);
+    let y = s.a2.wrapping_mul(b1) & half;
+    let b2 = if y.bit(r as usize - 2) {
+        y.wrapping_neg() & half
+    } else {
+        y
+    };
+    // b1² + b2² < 2^e
+    let (u1, u2) = (U6::from_w(&b1), U6::from_w(&b2));
+    let n = u1.wrapping_mul(&u1).wrapping_add(&u2.wrapping_mul(&u2));
+    if b1.bits() > r - 2 || b2.bits() > r - 2 || n.bits() > L::E_EMBED {
+        return None;
+    }
+    image_has_integers(s, ft, &b1, &b2, xonly).then_some((b1, b2))
+}
+
+/// The last test of a verifier, after the middle test: what `rule` asks of
+/// the image `ft` of `(P_com, 0, 0, 0)` (`None` when it could not be
+/// computed; not read under [`ImageRule::Skip`]). `Ok(Some(b1, b2))` for
+/// [`ImageRule::Recover`].
+fn apply_image_rule<L: HdLevel>(
+    s: &Setup<L>,
+    rule: ImageRule,
+    ft: Option<TuplePoint4<L>>,
+    xonly: bool,
+) -> Result<Option<(W, W)>, HdReject> {
+    match rule {
+        ImageRule::Skip => Ok(None),
+        ImageRule::Check => match ft {
+            Some(ft) if image_has_integers(s, &ft, &s.a1, &s.a2, xonly) => Ok(None),
+            _ => Err(HdReject::HdImageMismatch),
+        },
+        ImageRule::Recover => ft
+            .and_then(|ft| recover_integers(s, &ft, xonly))
+            .map(Some)
+            .ok_or(HdReject::HdImageMismatch),
+    }
 }
 
 /// Whether a Jacobian triple is the identity in a well-formed
@@ -410,7 +530,7 @@ fn image_matches<L: HdLevel>(ft: &TuplePoint4<L>, a1p: &JacPoint<L>, a2p: &JacPo
 /// Returns `None` if challenge/response recovery fails or the norm equation has
 /// no solution (a malformed/forged `q`).
 fn build_setup<L: HdLevel>(sig: &HdSignature<L>) -> Result<Setup<L>, HdReject> {
-    build_setup_prof(sig, true, false, false, &mut NoProfiler)
+    build_setup_prof(sig, true, false, false, None, &mut NoProfiler)
 }
 
 /// [`build_setup`] with a [`Profiler`]: the challenge and response recovery
@@ -422,6 +542,7 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
     check_hints: bool,
     light: bool,
     skip_primality: bool,
+    label: Option<W>,
     prof: &mut P,
 ) -> Result<Setup<L>, HdReject> {
     let t0 = prof.now();
@@ -466,7 +587,12 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
         return Err(HdReject::PairingOrder);
     }
     prof.sub_add(16, prof.now() - tp);
-    let q4 = sig.q.low_w();
+    // The degree as a residue modulo 2^r: the stated one, or, in the
+    // aggressive format, -(1 + c^2) for the label c (`sig.q` is not read).
+    let q4 = match label {
+        Some(c) => W::ONE.wrapping_add(c.wrapping_mul(c)).wrapping_neg() & W::mask(L::R),
+        None => sig.q.low_w(),
+    };
     let rsp = recover_response_prof::<L, P>(
         &chal,
         &sig.a_com,
@@ -491,32 +617,48 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
     // The goodness test, before Cornacchia: q < 2^e and 2^e - q a probable
     // prime congruent to 1 modulo 4.
     let ts = prof.now();
-    let good = if skip_primality {
-        crate::hd::goodness::is_admissible_degree(L::E_EMBED, &sig.q)
-    } else {
-        is_good_degree(L::E_EMBED, &sig.q)
+    let (a1, a2) = match label {
+        // The aggressive format: a1 = 1 and a2 = c, an even nonzero
+        // integer below 2^(r-1). No degree is stated, so there is no
+        // goodness test and no sum of two squares.
+        Some(c) => {
+            if c.is_zero() || c.is_odd() || c.bits() > L::R - 1 {
+                return Err(HdReject::MalformedInput);
+            }
+            (W::ONE, c)
+        }
+        None => {
+            let good = if skip_primality {
+                crate::hd::goodness::is_admissible_degree(L::E_EMBED, &sig.q)
+            } else {
+                is_good_degree(L::E_EMBED, &sig.q)
+            };
+            if !good {
+                return Err(HdReject::DegreeNotGood);
+            }
+            let tg = prof.now();
+            prof.sub_add(17, tg - ts);
+            // Without the primality test the norm equation is the goodness
+            // test: a degree for which Cornacchia's algorithm finds no a1,
+            // a2 is not good.
+            let (a1u, a2u) =
+                norm_equation_2f_minus_q(L::E_EMBED, &sig.q).ok_or(if skip_primality {
+                    HdReject::DegreeNotGood
+                } else {
+                    HdReject::NormEquation
+                })?;
+            prof.sub_add(11, prof.now() - tg);
+            (a1u.low_w(), a2u.low_w())
+        }
     };
-    if !good {
-        return Err(HdReject::DegreeNotGood);
-    }
-    let tg = prof.now();
-    prof.sub_add(17, tg - ts);
-    // Without the primality test the norm equation is the goodness test:
-    // a degree for which Cornacchia's algorithm finds no a1, a2 is not good.
-    let (a1u, a2u) = norm_equation_2f_minus_q(L::E_EMBED, &sig.q).ok_or(if skip_primality {
-        HdReject::DegreeNotGood
-    } else {
-        HdReject::NormEquation
-    })?;
-    prof.sub_add(11, prof.now() - tg);
-    let a1 = a1u.low_w();
-    let a2 = a2u.low_w();
     let m = a2.trailing_zeros() as usize;
     // `m = v₂(a2)` must lie in the protocol's small range. Out-of-range values
     // would otherwise drive the dim-4 gluing base change's `i128` products past
     // `i128::MAX` (overflow / panic) and the half-chain step counts (`67 - m`)
-    // below into a `u32` underflow. See [`MAX_GLUING_M`].
-    if m > MAX_GLUING_M {
+    // below into a `u32` underflow. See [`MAX_GLUING_M`]. An integer a2 below
+    // 2^(e/2) has m <= r - 3 by its size; a label has not, so the cap of the
+    // step counts is tested as well.
+    if m > MAX_GLUING_M || m as u32 + 3 > L::R {
         return Err(HdReject::GluingBound);
     }
     let lamb4 = q4.low_u64() & 3;
@@ -584,6 +726,8 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
         points_m,
         p_com,
         q_com,
+        s_com: rsp.s_com.clone(),
+        w_com: rsp.w_com.clone(),
         lambda,
         tables,
         zero12,
@@ -620,13 +764,26 @@ fn run_both_halves<L: HdLevel, P: Profiler>(
 
 /// Self-derive both half-chains, then run stages 5 (middle-codomain match) and
 /// 6 (HD-image). Accept only if BOTH pass.
+#[cfg(any(feature = "prism4d", feature = "instrument"))]
 fn self_derived_check<L: HdLevel, P: Profiler>(
     s: &Setup<L>,
     opts: &HdVerifyOptions,
     prof: &mut P,
 ) -> (Result<(), HdReject>, HdVerifyReport) {
+    let (verdict, report) = self_derived_check_rule(s, opts, ImageRule::Check, prof);
+    (verdict.map(|_| ()), report)
+}
+
+/// [`self_derived_check`] with the rule for the image: the verdict carries
+/// the integers recovered under [`ImageRule::Recover`].
+fn self_derived_check_rule<L: HdLevel, P: Profiler>(
+    s: &Setup<L>,
+    opts: &HdVerifyOptions,
+    rule: ImageRule,
+    prof: &mut P,
+) -> (Result<Option<(W, W)>, HdReject>, HdVerifyReport) {
     if opts.half_chains == HalfChains::One {
-        return one_half_check(s, opts, prof);
+        return one_half_check(s, opts, rule, prof);
     }
     let none = HdVerifyReport::default();
     let t0 = prof.now();
@@ -665,13 +822,15 @@ fn self_derived_check<L: HdLevel, P: Profiler>(
         return (Err(HdReject::MiddleCodomainMismatch), report);
     }
 
-    // Stage 6: the HD-image condition F(T) = (±a₁P, ±a₂P, *, 0).
-    let image_ok = hd_image_check(s, &chain1, &sc1, &chain2, &sc2).unwrap_or(false);
+    // Stage 6: the HD-image condition F(T) = (±a₁P, ±a₂P, *, 0), or what
+    // the rule puts in its place.
+    let ft = match rule {
+        ImageRule::Skip => None,
+        _ => hd_image_point(s, &chain1, &sc1, &chain2, &sc2),
+    };
+    let verdict = apply_image_rule(s, rule, ft, false);
     prof.add(SLOT_IMAGE, prof.now() - t2);
-    if !image_ok {
-        return (Err(HdReject::HdImageMismatch), report);
-    }
-    (Ok(()), report)
+    (verdict, report)
 }
 
 /// Run the end-to-end self-contained Level-1 verification (all 6 FastVerify
@@ -702,11 +861,25 @@ fn hd_verify_prof<L: HdLevel, P: Profiler>(
     opts: &HdVerifyOptions,
     prof: &mut P,
 ) -> (Result<(), HdReject>, HdVerifyReport) {
-    let setup = match build_setup_prof(sig, true, opts.light, opts.skip_primality, prof) {
+    let (verdict, report) = hd_verify_rule(sig, opts, None, ImageRule::Check, prof);
+    (verdict.map(|_| ()), report)
+}
+
+/// The verifier with a label in place of the degree (`label`, the
+/// aggressive format; `sig.q` is then not read) and with a rule for the
+/// image. `hd_verify_prof` is `(None, ImageRule::Check)`.
+pub(crate) fn hd_verify_rule<L: HdLevel, P: Profiler>(
+    sig: &HdSignature<L>,
+    opts: &HdVerifyOptions,
+    label: Option<W>,
+    rule: ImageRule,
+    prof: &mut P,
+) -> (Result<Option<(W, W)>, HdReject>, HdVerifyReport) {
+    let setup = match build_setup_prof(sig, true, opts.light, opts.skip_primality, label, prof) {
         Ok(s) => s,
         Err(e) => return (Err(e), HdVerifyReport::default()),
     };
-    self_derived_check(&setup, opts, prof)
+    self_derived_check_rule(&setup, opts, rule, prof)
 }
 
 /// [`hd_verify_with`] without the canonical-hint check. Measurement only
@@ -718,7 +891,14 @@ pub fn hd_verify_without_hint_check<L: HdLevel>(
     sig: &HdSignature<L>,
     opts: &HdVerifyOptions,
 ) -> Result<(), HdReject> {
-    let setup = build_setup_prof(sig, false, opts.light, opts.skip_primality, &mut NoProfiler)?;
+    let setup = build_setup_prof(
+        sig,
+        false,
+        opts.light,
+        opts.skip_primality,
+        None,
+        &mut NoProfiler,
+    )?;
     self_derived_check(&setup, opts, &mut NoProfiler).0
 }
 
@@ -836,8 +1016,9 @@ pub fn middle_fixed_by_involution<L: FpBackend>(c: &ThetaPointDim4<L>) -> bool {
 fn one_half_check<L: HdLevel, P: Profiler>(
     s: &Setup<L>,
     opts: &HdVerifyOptions,
+    rule: ImageRule,
     prof: &mut P,
-) -> (Result<(), HdReject>, HdVerifyReport) {
+) -> (Result<Option<(W, W)>, HdReject>, HdVerifyReport) {
     let none = HdVerifyReport::default();
     let t0 = prof.now();
     let mask = W::mask(L::R);
@@ -867,14 +1048,15 @@ fn one_half_check<L: HdLevel, P: Profiler>(
     if !matches {
         return (Err(HdReject::MiddleCodomainMismatch), report);
     }
-    let image_ok = one_half_image_prof(s, &chain1, &sc1, prof)
-        .map(|(ft, a1p, a2p)| image_matches(&ft, &a1p, &a2p))
-        .unwrap_or(false);
+    let ft = match rule {
+        ImageRule::Skip => None,
+        _ => one_half_image_point(s, &chain1, &sc1, prof),
+    };
+    let u = prof.now();
+    let verdict = apply_image_rule(s, rule, ft, s.light);
+    prof.sub_add(21, prof.now() - u);
     prof.add(SLOT_IMAGE, prof.now() - t2);
-    if !image_ok {
-        return (Err(HdReject::HdImageMismatch), report);
-    }
-    (Ok(()), report)
+    (verdict, report)
 }
 
 /// `F(T)` for `T = (P_com, 0, 0, 0)` from the first half-chain alone: `T`
@@ -887,16 +1069,18 @@ fn one_half_image<L: HdLevel>(
     chain1: &KaniGluingChainHalf<L>,
     sc1: &StrategyChain<L>,
 ) -> Option<(TuplePoint4<L>, JacPoint<L>, JacPoint<L>)> {
-    one_half_image_prof(s, chain1, sc1, &mut NoProfiler)
+    let ft = one_half_image_point(s, chain1, sc1, &mut NoProfiler)?;
+    let a1p = jac_mul_w(&s.p_com, &s.a1, &s.e_com);
+    let a2p = jac_mul_w(&s.p_com, &s.a2, &s.e_com);
+    Some((ft, a1p, a2p))
 }
 
-#[allow(clippy::type_complexity)]
-fn one_half_image_prof<L: HdLevel, P: Profiler>(
+fn one_half_image_point<L: HdLevel, P: Profiler>(
     s: &Setup<L>,
     chain1: &KaniGluingChainHalf<L>,
     sc1: &StrategyChain<L>,
     prof: &mut P,
-) -> Option<(TuplePoint4<L>, JacPoint<L>, JacPoint<L>)> {
+) -> Option<TuplePoint4<L>> {
     let id = JacPoint::<L>::identity();
     let t4 = TuplePoint4::new(s.p_com.clone(), id.clone(), id.clone(), id);
     let t = prof.now();
@@ -909,26 +1093,8 @@ fn one_half_image_prof<L: HdLevel, P: Profiler>(
     let t = prof.now();
     prof.sub_add(19, t - u);
     let ft = eval_f2_dual(chain1, &sc1.codomains, &permute_varpi(&pt), s.light)?;
-    let u = prof.now();
-    prof.sub_add(20, u - t);
-    let (a1p, a2p) = if s.light {
-        // The image condition compares x-coordinates only: x-only ladders,
-        // returned as Jacobian triples (X Z : 1 : Z) with the same affine x.
-        let mut e = s.e_com.clone();
-        let base = s.p_com.to_xz();
-        let lift = |k: &W, e: &mut EcCurve<L>| {
-            let p = crate::ec::point::ec_mul(&base, &k.0, L::R as usize, e);
-            JacPoint::new(p.x.mul(&p.z), Fp2::<L>::one(), p.z)
-        };
-        (lift(&s.a1, &mut e), lift(&s.a2, &mut e))
-    } else {
-        (
-            jac_mul_w(&s.p_com, &s.a1, &s.e_com),
-            jac_mul_w(&s.p_com, &s.a2, &s.e_com),
-        )
-    };
-    prof.sub_add(21, prof.now() - u);
-    Some((ft, a1p, a2p))
+    prof.sub_add(20, prof.now() - t);
+    Some(ft)
 }
 
 /// Diagnostic: [`hd_image`] as the verifier with one half-chain computes it.
@@ -1281,6 +1447,8 @@ fn build_setup_prism4d<L: HdLevel>(
         points_m,
         p_com,
         q_com,
+        s_com: rsp.s_com.clone(),
+        w_com: rsp.w_com.clone(),
         lambda,
         tables,
         zero12,

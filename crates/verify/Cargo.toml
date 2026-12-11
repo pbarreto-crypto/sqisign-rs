@@ -40,6 +40,9 @@ op-counters = []
 # Measurement builds only (the paper's bench): a verifier entry that skips
 # the canonical-hint check, to count the encodings that check removes.
 instrument = ["compact"]
+# Tests only: a 55-bit toy prime and toy levels of the dimension-4
+# verifiers, small enough to try every input (hd::toy). Not a parameter set.
+toy = ["compact"]
 # Lab: every field inversion by constant-time division steps
 # (Bernstein-Yang) instead of the exponentiation.
 divstep-inv = []

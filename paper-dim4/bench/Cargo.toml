@@ -41,6 +41,18 @@ name = "zero_trace"
 path = "src/zero_trace.rs"
 required-features = ["instrument"]
 
+# The aggressive format (a label in place of the degree, no image check):
+# round trips, tampering campaigns and timings.
+[[bin]]
+name = "aggressive"
+path = "src/aggressive.rs"
+
+# Exhaustive tests at toy levels (feature `toy`).
+[[bin]]
+name = "toy"
+path = "src/toy.rs"
+required-features = ["toy"]
+
 [dependencies]
 sqisign-rs = { path = "../../crates/sqisign-rs", features = ["compact"] }
 sqisign-verify = { path = "../../crates/verify", features = ["compact"] }
@@ -54,6 +66,8 @@ round2 = ["dep:sqisign-rs-r2"]
 # The Fp2 operation counts per phase (SECENG-2434); never in a session build.
 op-counters = ["sqisign-verify/op-counters"]
 instrument = ["sqisign-rs/instrument", "sqisign-verify/instrument"]
+# The toy prime and the toy levels of the verifier crate.
+toy = ["sqisign-verify/toy"]
 # Every field inversion by constant-time division steps (Bernstein-Yang):
 # it changes every row, dimension 2 and signing included, so a session uses
 # it for all rows or for none.
