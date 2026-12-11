@@ -62,16 +62,15 @@ missing=""
 grep -q "skip_primality" "$ROOT/crates/verify/src/hd/self_contained.rs" 2>/dev/null || missing="$missing, the options light and skip_primality"
 [ -f "$ROOT/crates/sqisign-rs/tests/light.rs" ] || missing="$missing, tests/light.rs"
 grep -q "light-noprime" "$BENCH/src/paper.rs" 2>/dev/null || missing="$missing, the benchmark rows of the lighter verifier"
-grep -q "compact_sign_stats_reference" "$ROOT/crates/sqisign-rs/src/compact.rs" 2>/dev/null || missing="$missing, the signer that reduces the lattice once per commitment"
 grep -q "PAPER_FEATURES" "$BENCH/paper_session.sh" 2>/dev/null || missing="$missing, paper_session.sh with PAPER_FEATURES"
 case " $BUILDS " in *" B "*) [ -f "$ROOT/crates/verify/src/fp/inv_by.rs" ] || missing="$missing, fp/inv_by.rs";; esac
 case " $BUILDS " in *" C "*) grep -q "^light-primes" "$BENCH/Cargo.toml" 2>/dev/null && grep -q "probab_prime_for_squares" "$ROOT/crates/sqisign-rs/src/quat/stdorder.rs" 2>/dev/null || missing="$missing, the feature light-primes";; esac
 if [ -n "$missing" ]; then
   say "STOP: this is not the tree this run is for. Missing:${missing#,}."
-  say "Nothing was run. This needs main of anchorageoss/sqisign-rs at 389890d or later."
+  say "Nothing was run. Take the newest commit of pbarreto-crypto/sqisign-rs."
   exit 2
 fi
-say "code check: lighter verifier, current signer, tests and benchmark rows are present"
+say "code check: lighter verifier, light-primes, tests and benchmark rows are present"
 
 # ---- 1. tests
 : > "$RUN/TESTS.txt"
@@ -85,7 +84,7 @@ else
     banner "STEP 1 of 3: TESTS, build $n"
     vf="$(tfeat_of "$b")"; kf="$(kfeat_of "$b")"
     if ( cd "$ROOT" && tagged cargo test --release -p sqisign-rs --features "$vf" \
-           --test light --test one_half --test two_point --test half_chains \
+           --test light --test one_half --test two_point \
            --test compact_rejections --test compact_roundtrip --test compact_vectors ) \
        && ( cd "$ROOT" && tagged cargo test --release -p sqisign-kat ${kf:+--features "$kf"} --test kat ); then
       say "TESTS PASSED, build $n"

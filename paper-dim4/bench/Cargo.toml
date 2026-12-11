@@ -58,6 +58,8 @@ instrument = ["sqisign-rs/instrument", "sqisign-verify/instrument"]
 # it changes every row, dimension 2 and signing included, so a session uses
 # it for all rows or for none.
 divstep-inv = ["sqisign-verify/divstep-inv"]
+# Lab: the signers' lighter primality (see sqisign-rs): PAPER_FEATURES=light-primes.
+light-primes = ["sqisign-rs/light-primes"]
 
 [profile.release]
 lto = "fat"

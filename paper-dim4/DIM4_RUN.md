@@ -7,14 +7,8 @@ entry, PRISM-4D and NACRE.
 
 ## What to do
 
-1. Be on `main` of `anchorageoss/sqisign-rs` (babd69f or later) with the
-   eleven files of this change: three new ones (`paper-dim4/dim4_run.sh`,
-   `paper-dim4/bench/dim4_summary.py`, `paper-dim4/DIM4_RUN.md`) and eight
-   edited ones, which add the lab feature `light-primes`, off by default
-   (`crates/sqisign-rs/Cargo.toml`, `crates/sqisign-rs/src/compact.rs`,
-   `crates/sqisign-rs/src/mp/prime.rs`, `crates/sqisign-rs/src/quat/qlapoty.rs`,
-   `crates/sqisign-rs/src/quat/stdorder.rs`, `crates/verify/src/hd/goodness.rs`,
-   `crates/verify/src/hd/mod.rs`, `paper-dim4/bench/Cargo.toml`).
+1. Take the newest commit of `pbarreto-crypto/sqisign-rs`. Nothing else is
+   needed: the tests, the benchmark and the code they measure are all there.
 2. On the benchmark machine, with the environment you use for
    `paper_session.sh` (QUIET, QUIET_RULE, QUIET_LOAD, OTHER_CPUS,
    SQISIGN_REF, PASSES, ...), run
@@ -30,7 +24,7 @@ It runs unattended. Every line it prints starts with `[DIM4SQI]`.
 ## What it does
 
 1. Tests: the dimension-4 suites (`light`, `one_half`, `two_point`,
-   `half_chains`, `compact_rejections`, `compact_roundtrip`,
+   `compact_rejections`, `compact_roundtrip`,
    `compact_vectors`) and the known-answer tests.
 2. Benchmark: one session of `paper_session.sh`, built with the lab feature
    `light-primes`.

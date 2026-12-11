@@ -487,7 +487,15 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
         // either reason.
         stats.primality_tests += 1;
         let q6 = to_u6(&q);
-        if !is_good_degree(L::E_EMBED, &q6) {
+        // Lab (feature light-primes): the trial division only; the norm
+        // equation below is then the test, as in the verifier without its
+        // primality test.
+        let good = if cfg!(feature = "light-primes") {
+            sqisign_verify::hd::is_candidate_degree(L::E_EMBED, &q6)
+        } else {
+            is_good_degree(L::E_EMBED, &q6)
+        };
+        if !good {
             continue;
         }
         match norm_equation_2f_minus_q(L::E_EMBED, &q6) {

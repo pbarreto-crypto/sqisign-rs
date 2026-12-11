@@ -30,6 +30,11 @@ prism4d = ["compact", "sqisign-verify/prism4d"]
 # matrix of each response lattice and the re-encodings of each signature
 # under every hint pair of its commitment curve.
 instrument = ["compact", "sqisign-verify/instrument"]
+# Lab: where a probable-prime test only guards a sum of two squares that is
+# then checked, run its sieve and Baillie-PSW part only; and let the compact
+# signer accept a degree when the verifier's own norm equation succeeds,
+# without the forty Miller-Rabin rounds (pairs with skip_primality).
+light-primes = []
 
 [dev-dependencies]
 rand_core = { version = "0.6", features = ["getrandom"] }
@@ -42,3 +47,13 @@ num-integer = { workspace = true }
 [[bench]]
 name = "bench"
 harness = false
+
+# The PRISM-4D examples build only with their feature, so that `cargo test`
+# without it compiles.
+[[example]]
+name = "prism4d_action_cost"
+required-features = ["prism4d"]
+
+[[example]]
+name = "prism4d_bench"
+required-features = ["prism4d"]
