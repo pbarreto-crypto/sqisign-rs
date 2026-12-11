@@ -1,9 +1,13 @@
-possession (reference)                       1175 PLONK gates   Ok("ACCEPT"): 224 kB, prove 1.05 s, verify 0.020 s; 0 rejections
-credential, 8 attributes (reference)         1512 PLONK gates   Ok("ACCEPT"): 225 kB, prove 1.06 s, verify 0.020 s; 0 rejections
-blind signature                              1222 PLONK gates   Ok("ACCEPT"): 225 kB, prove 1.07 s, verify 0.020 s; 21 rejections
-blind signature, 16-bit grinding             1222 PLONK gates   Ok("ACCEPT"): 204 kB, prove 1.38 s, verify 0.019 s; 0 rejections
-one-show, on-line (8 + 3 attributes)         1602 PLONK gates   Ok("ACCEPT"): 226 kB, prove 1.14 s, verify 0.021 s; 25 rejections
-one-show, off-line (8 + 3 attributes)        1647 PLONK gates   Ok("ACCEPT"): 225 kB, prove 1.08 s, verify 0.021 s; 26 rejections
-with respect to a commitment                 1556 PLONK gates   Ok("ACCEPT"): 226 kB, prove 1.14 s, verify 0.020 s; 25 rejections
-record proof (all-or-nothing)                4446 PLONK gates   Ok("ACCEPT"): 232 kB, prove 2.24 s, verify 0.039 s; 4 rejections
-issuance proof (blind issuance)              5391 PLONK gates   Ok("ACCEPT"): 231 kB, prove 2.17 s, verify 0.036 s; 3 rejections
+possession (reference)                       1175 PLONK gates   Ok("ACCEPT"): 227 kB, prove 3.10 s, verify 0.026 s; 0 rejections
+credential, 8 attributes (reference)         1512 PLONK gates   Ok("ACCEPT"): 225 kB, prove 2.98 s, verify 0.024 s; 0 rejections
+blind signature                              1222 PLONK gates   Ok("ACCEPT"): 227 kB, prove 2.83 s, verify 0.026 s; 21 rejections
+blind signature, 16-bit grinding             1222 PLONK gates   Ok("ACCEPT"): 203 kB, prove 3.78 s, verify 0.024 s; 0 rejections
+one-show, on-line (8 + 3 attributes)         1602 PLONK gates   Ok("ACCEPT"): 226 kB, prove 2.89 s, verify 0.026 s; 25 rejections
+one-show, off-line (8 + 3 attributes)        1647 PLONK gates   Ok("ACCEPT"): 226 kB, prove 3.34 s, verify 0.026 s; 26 rejections
+with respect to a commitment                 1556 PLONK gates   Ok("ACCEPT"): 225 kB, prove 2.91 s, verify 0.026 s; 25 rejections
+record proof (all-or-nothing)                4446 PLONK gates   Ok("ACCEPT"): 233 kB, prove 5.72 s, verify 0.044 s; 4 rejections
+issuance proof (blind issuance)              5391 PLONK gates   Ok("ACCEPT"): 231 kB, prove 5.59 s, verify 0.043 s; 3 rejections
+records: issue and recover                   4446 PLONK gates   Ok("ACCEPT"): 232 kB, prove 5.90 s, verify 0.047 s; 10 rejections
+records with blind issuance (8 + 3)          10597 PLONK gates  Ok("ACCEPT"): 271 kB, prove 8.30 s, verify 0.076 s; 10 rejections
+non-transferable credential (reference)      3838 PLONK gates   Ok("ACCEPT"): 245 kB, prove 5.90 s, verify 0.052 s; 0 rejections
+one-show, off-line, key-revealing            4295 PLONK gates   Ok("ACCEPT"): 284 kB, prove 8.82 s, verify 0.069 s; 28 rejections

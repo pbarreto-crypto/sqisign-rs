@@ -13,6 +13,7 @@ fn main() {
     if a.get(1).map(|s| s == "--glue4").unwrap_or(false) { return run_glue4(&a); }
     if a.get(1).map(|s| s == "--rev").unwrap_or(false) { return run_rev(&a); }
     if a.get(1).map(|s| s == "--stmt").unwrap_or(false) { return run_stmt(&a); }
+    if a.get(1).map(|s| s == "--record").unwrap_or(false) { return run_record(&a); }
     if a.get(1).map(|s| s == "--fbench").unwrap_or(false) { return run_fbench(); }
     // --cred-msg <poseidon2 json> <k>: the mock credential's attribute vector, hex, for e2e_sign "hex:..."
     if a.get(1).map(|s| s == "--cred-msg").unwrap_or(false) {
@@ -454,27 +455,30 @@ fn run_glue4(a: &[String]) {
     let pr = piop3::prove(&t2, &perm, &pcs, &mut rng, true, false, &ctx); println!("  {:40} -> {:?}", "chain's first null point changed", piop3::verify(&pr, &vt, &perm, &pcs, &ctx));
 }
 
+/// The single PLONK table of a statement of hashes and ranges, and its wiring.
+fn stmt_tabs(mut cc: circuit::Circ) -> (Vec<piop3::Tab>, Vec<u64>, usize, bool) {
+    if cc.gates.len().is_power_of_two() { let z = cc.konst(zero()); let _ = z; }
+    let ok = !cc.wit || cc.check();
+    let np = cc.gates.len().next_power_of_two();
+    let mut pcols = vec![vec![zero(); np]; 3];
+    for (i, g) in cc.gates.iter().enumerate() { for k in 0..3 { if let Some(x) = g.w[k] { pcols[k][i] = cc.vals[x].clone(); } } }
+    let mut psel: Vec<Vec<F>> = (0..5).map(|k| { let mut v: Vec<F> = cc.gates.iter().map(|g| g.q[k].clone()).collect(); v.resize(np, zero()); v }).collect();
+    psel.push(vec![zero(); np]); psel.push((0..np).map(|i| c((i < cc.gates.len()) as u64)).collect());
+    let tabs = vec![piop3::Tab { name: "pl".into(), n: np, m: cc.gates.len(), cols: pcols, pubcols: psel, wired: vec![vec![0], vec![1], vec![2]], pt: vec![false; 3], base: 0, lk: None }];
+    let total = tabs[0].ncell() * np;
+    let mut cls: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, g) in cc.gates.iter().enumerate() { for k in 0..3 { if let Some(x) = g.w[k] { cls.entry(x).or_default().push(tabs[0].cid(k, i, 0) as usize); } } }
+    let mut perm: Vec<u64> = (0..total as u64).collect();
+    for cl in cls.values() { for t in 0..cl.len() { perm[cl[t]] = cl[(t + 1) % cl.len()] as u64; } }
+    (tabs, perm, cc.gates.len(), ok)
+}
 /// isozk --stmt aon|iss <poseidon2 json> [--tests]: a statement of hashes and ranges without a signature, as one PLONK
 /// table, on the zo0k opening (set ISOZK_OPEN=zw).
 fn run_stmt(a: &[String]) {
     std::env::set_var("ISOZK_HASHTAB", "gates"); std::env::set_var("ISOZK_LOOKUP", "0");
     let kind = a[2].as_str(); let p2 = circuit::load_poseidon2(&a[3]); let ctx = context(&format!("statement {kind}"));
     let build = |wit: bool, tamper: u8| -> (Vec<piop3::Tab>, Vec<u64>, usize, bool) {
-        let mut cc = circuit::Circ::new(wit); circuit::small_statement(&mut cc, &p2, kind, tamper);
-        if cc.gates.len().is_power_of_two() { let z = cc.konst(zero()); let _ = z; }
-        let ok = !wit || cc.check();
-        let np = cc.gates.len().next_power_of_two();
-        let mut pcols = vec![vec![zero(); np]; 3];
-        for (i, g) in cc.gates.iter().enumerate() { for k in 0..3 { if let Some(x) = g.w[k] { pcols[k][i] = cc.vals[x].clone(); } } }
-        let mut psel: Vec<Vec<F>> = (0..5).map(|k| { let mut v: Vec<F> = cc.gates.iter().map(|g| g.q[k].clone()).collect(); v.resize(np, zero()); v }).collect();
-        psel.push(vec![zero(); np]); psel.push((0..np).map(|i| c((i < cc.gates.len()) as u64)).collect());
-        let tabs = vec![piop3::Tab { name: "pl".into(), n: np, m: cc.gates.len(), cols: pcols, pubcols: psel, wired: vec![vec![0], vec![1], vec![2]], pt: vec![false; 3], base: 0, lk: None }];
-        let total = tabs[0].ncell() * np;
-        let mut cls: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
-        for (i, g) in cc.gates.iter().enumerate() { for k in 0..3 { if let Some(x) = g.w[k] { cls.entry(x).or_default().push(tabs[0].cid(k, i, 0) as usize); } } }
-        let mut perm: Vec<u64> = (0..total as u64).collect();
-        for cl in cls.values() { for t in 0..cl.len() { perm[cl[t]] = cl[(t + 1) % cl.len()] as u64; } }
-        (tabs, perm, cc.gates.len(), ok)
+        let mut cc = circuit::Circ::new(wit); circuit::small_statement(&mut cc, &p2, kind, tamper); stmt_tabs(cc)
     };
     let (tabs, perm, ng, ok) = build(true, 0); let (vt, vp, _, _) = build(false, 0);
     println!("statement {kind}: {ng} PLONK gates, all hold: {ok}, table of {} rows; verifier's wiring equal: {}", tabs[0].n, vp == perm);
@@ -487,6 +491,112 @@ fn run_stmt(a: &[String]) {
     for (k, l) in labels.iter().enumerate() { let (vt2, vp2, _, _) = build(false, k as u8 + 1);
         println!("  {:34} -> {:?}", l, piop3z::verify(&pr, &vt2, &vp2, &ctx)); }
     println!("  {:34} -> {:?}", "another context (replay)", piop3z::verify(&pr, &vt, &perm, &context("statement other")));
+}
+
+// ---------------------------------------------------------------- records (all-or-nothing non-transferability)
+/// The symmetric cipher of the records: a SHAKE256 stream under the key, then a 32-byte SHAKE256 tag of the ciphertext.
+fn rec_xof(label: &[u8], kappa: &F, data: &[u8], n: usize) -> Vec<u8> {
+    use sha3::digest::{ExtendableOutput, Update, XofReader};
+    let mut h = sha3::Shake256::default(); h.update(b"NACRE-record-"); h.update(label);
+    h.update(&kappa.re.encode()); h.update(&kappa.im.encode()); h.update(data);
+    let mut o = vec![0u8; n]; h.finalize_xof().read(&mut o); o
+}
+fn rec_seal(kappa: &F, pt: &[u8]) -> Vec<u8> {
+    let ks = rec_xof(b"enc", kappa, &[], pt.len());
+    let mut e: Vec<u8> = pt.iter().zip(&ks).map(|(x, y)| x ^ y).collect();
+    let tag = rec_xof(b"mac", kappa, &e, 32); e.extend_from_slice(&tag); e
+}
+fn rec_unseal(kappa: &F, e: &[u8]) -> Option<Vec<u8>> {
+    if e.len() < 32 { return None; }
+    let (body, tag) = e.split_at(e.len() - 32);
+    if rec_xof(b"mac", kappa, body, 32) != tag { return None; }
+    let ks = rec_xof(b"enc", kappa, &[], body.len()); Some(body.iter().zip(&ks).map(|(x, y)| x ^ y).collect())
+}
+/// A published record (a1, ct, E), as the issuer writes it and anyone reads it.
+#[derive(Clone)]
+struct Record { a1: F, ct: Vec<F>, e: Vec<u8> }
+fn f_hex(x: &F) -> String { assert!(eq(&F { re: x.re.clone(), im: zero().re }, x), "record value outside F_p"); hex::encode(x.re.encode()) }
+fn f_unhex(h: &str) -> F { let mut b = hex::decode(h).unwrap(); if b.len() < 64 { b.resize(64, 0); } F { re: Fp::decode_reduce(&b), im: zero().re } }
+impl Record {
+    fn write(&self, path: &str) {
+        let ct: Vec<String> = self.ct.iter().map(f_hex).collect();
+        std::fs::write(path, format!("a1 = {}\nct = {}\nE = {}\n", f_hex(&self.a1), ct.join(" "), hex::encode(&self.e))).unwrap();
+    }
+    fn read(path: &str) -> Record {
+        let s = std::fs::read_to_string(path).unwrap();
+        let get = |k: &str| s.lines().find_map(|l| l.split_once('=').filter(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().to_string())).unwrap();
+        Record { a1: f_unhex(&get("a1")), ct: get("ct").split_whitespace().map(f_unhex).collect(), e: hex::decode(get("E")).unwrap() }
+    }
+}
+/// The issuer's side: with the proof accepted for (a1, ct, kappa) and a1 the first attribute of mu, the record of
+/// the credential (mu, sigma); None if the attribute vector is not on this commitment.
+fn issue_record(rec: &circuit::Rec, mu: &[u8], sigma: &[u8]) -> Option<Record> {
+    let nb = field::lvl::NB; let tag = b"IsoZKPPS-attrs";
+    if mu.len() < tag.len() + nb || mu[tag.len()..tag.len() + nb] != rec.a1.re.encode()[..] { return None; }
+    let mut pt = (mu.len() as u32).to_le_bytes().to_vec(); pt.extend_from_slice(mu); pt.extend_from_slice(sigma);
+    Some(Record { a1: rec.a1.clone(), ct: rec.ct.clone(), e: rec_seal(&rec.kappa, &pt) })
+}
+/// Recover(s, record): the credential (mu, sigma, hidden attributes, r), or None.
+fn recover(p2: &circuit::P2, s: &F, rec: &Record) -> Option<(Vec<u8>, Vec<u8>, Vec<F>, F)> {
+    let (hidden, r, kappa) = circuit::rec_open(p2, s, &rec.a1, &rec.ct)?;
+    let pt = rec_unseal(&kappa, &rec.e)?;
+    if pt.len() < 4 { return None; }
+    let ml = u32::from_le_bytes(pt[..4].try_into().unwrap()) as usize; if pt.len() < 4 + ml { return None; }
+    Some((pt[4..4 + ml].to_vec(), pt[4 + ml..].to_vec(), hidden, r))
+}
+/// isozk --record <poseidon2 json> <credential .rsp> <out prefix> [--tests]: all-or-nothing non-transferability,
+/// both sides. The user (the mock credential's secret; ISOZK_BLIND=j for blind issuance) computes the record values
+/// and proves them; the issuer verifies the proof from the public values, checks that the attribute vector is on
+/// the commitment, and publishes the record <out>.rec with the credential of the file encrypted; Recover reads the
+/// record back and returns the credential, written to <out>.rsp in the format of the input.
+fn run_record(a: &[String]) {
+    std::env::set_var("ISOZK_HASHTAB", "gates"); std::env::set_var("ISOZK_LOOKUP", "0");
+    let p2 = circuit::load_poseidon2(&a[2]); let out = &a[4]; let ctx = context("record");
+    let text = std::fs::read_to_string(&a[3]).unwrap();
+    let get = |k: &str| text.lines().find_map(|l| l.split_once('=').filter(|(x, _)| x.trim() == k).map(|(_, v)| v.trim().to_string())).unwrap();
+    let mu = hex::decode(get("msg")).unwrap(); let sm = hex::decode(get("sm")).unwrap(); let sigma = sm[..sm.len() - mu.len()].to_vec();
+    let k = (mu.len() - 14) / field::lvl::NB;
+    // the user
+    let (_, _, sv, rv) = circuit::mock_cred(&p2, k); let hidden = circuit::blind_hidden().unwrap_or_default();
+    assert!(circuit::cred_message(&p2, k) == mu, "the file's message is not the mock credential's attribute vector (same ISOZK_BLIND?)");
+    let rec = circuit::rec_make(&p2, &sv, &hidden, &rv);
+    let build = |pv: &circuit::Rec, w: Option<(&F, &[F], &F)>| { let mut cc = circuit::Circ::new(w.is_some()); circuit::rec_statement(&mut cc, &p2, pv, w); stmt_tabs(cc) };
+    let (tabs, perm, ng, ok) = build(&rec, Some((&sv, &hidden[..], &rv)));
+    let mut rng = Rng::from_os();
+    let t0 = Instant::now(); let pr = piop3z::prove(&tabs, &perm, &mut rng, false, false, &ctx); let tp = t0.elapsed().as_secs_f64();
+    println!("user: record values for a credential of {k} attributes and {} hidden; record proof: {ng} PLONK gates, all hold: {ok}, table of {} rows", hidden.len(), tabs[0].n);
+    // the issuer: public values only
+    let (vt, vp, _, _) = build(&rec, None);
+    let t0 = Instant::now(); let res = piop3z::verify(&pr, &vt, &vp, &ctx); let tv = t0.elapsed().as_secs_f64();
+    println!("[zo0k opening] proof {:?}: {:.0} kB, prove {:.2} s, verify {:.3} s", res.clone().map(|_| "ACCEPT"), pr.size() as f64 / 1024.0, tp, tv);
+    if res.is_err() { println!("issuer: proof rejected, nothing issued"); return; }
+    let record = issue_record(&rec, &mu, &sigma).expect("attribute vector not on the commitment");
+    let path = format!("{out}.rec"); record.write(&path);
+    println!("issuer: record published in {path}: {} bytes ({} field elements, {} bytes of ciphertext)", std::fs::metadata(&path).unwrap().len(), 1 + record.ct.len(), record.e.len());
+    // Recover, from the published file
+    let published = Record::read(&path);
+    let got = recover(&p2, &sv, &published);
+    let same = matches!(&got, Some((m, s, h, r)) if *m == mu && *s == sigma && h.len() == hidden.len() && h.iter().zip(&hidden).all(|(x, y)| eq(x, y)) && eq(r, &rv));
+    println!("Recover(s, record) returns the credential (mu, sigma, hidden attributes, r): {same}");
+    if let Some((m, s, _, _)) = &got {
+        let mut smb = s.clone(); smb.extend_from_slice(m);
+        std::fs::write(format!("{out}.rsp"), format!("count = {}\nmlen = {}\nmsg = {}\npk = {}\nsmlen = {}\nsm = {}\n", get("count"), m.len(), hex::encode(m), get("pk"), smb.len(), hex::encode(&smb))).unwrap();
+        println!("recovered credential written to {out}.rsp");
+    }
+    if !a.iter().any(|s| s == "--tests") { return; }
+    let show = |l: &str, r: bool| println!("  {:44} -> {}", l, if r { "REFUSED" } else { "NOT REFUSED" });
+    show("Recover with another secret", recover(&p2, &sv.add(&one()), &published).is_none());
+    let mut r2 = published.clone(); r2.ct[0] = r2.ct[0].add(&one()); show("Recover, record's ct changed", recover(&p2, &sv, &r2).is_none());
+    let mut r2 = published.clone(); r2.a1 = r2.a1.add(&one()); show("Recover, record's commitment changed", recover(&p2, &sv, &r2).is_none());
+    let mut r2 = published.clone(); r2.e[7] ^= 1; show("Recover, record's ciphertext E changed", recover(&p2, &sv, &r2).is_none());
+    show("decryption of E under another key", rec_unseal(&rec.kappa.add(&one()), &published.e).is_none());
+    let mut mu2 = mu.clone(); mu2[14] ^= 1; show("issuer, attribute vector on another commitment", issue_record(&rec, &mu2, &sigma).is_none());
+    let pubs: Vec<(&str, circuit::Rec)> = vec![
+        ("commitment a_1 changed", circuit::Rec { a1: rec.a1.add(&one()), ..rec.clone() }),
+        ("ct changed", { let mut x = rec.clone(); let l = x.ct.len() - 1; x.ct[l] = x.ct[l].add(&one()); x }),
+        ("record key changed", circuit::Rec { kappa: rec.kappa.add(&one()), ..rec.clone() })];
+    for (l, pv) in &pubs { let (vt2, vp2, _, _) = build(pv, None); show(&format!("issuer, proof against {l}"), piop3z::verify(&pr, &vt2, &vp2, &ctx).is_err()); }
+    show("issuer, proof in another context (replay)", piop3z::verify(&pr, &vt, &vp, &context("record other")).is_err());
 }
 
 /// isozk --rev <mike trace> <poseidon2 json> [e] [b a f t] [--tests] [--no-prove]: the whole revocation statement.

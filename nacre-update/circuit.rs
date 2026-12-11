@@ -907,8 +907,19 @@ pub fn blind_hidden() -> Option<Vec<F>> {
         let ser = std::env::var("ISOZK_SERIAL").unwrap_or_else(|_| "0xc0ffee1234".into());
         let mut h = vec![from_be_hex(&ser)];
         for i in 1..j { h.push(c(5000 + i as u64)); }
+        // the key-revealing variant: the second hidden attribute is the MIKE scalar (ISOZK_OFFLINE_KEY=bad: another integer)
+        if let (Some(v), Some(ri)) = (keyrev(), nt_mike()) { assert!(j >= 2); h[1] = mike_scalar(&ri); if v == "bad" { h[1] = h[1].add(&c(8)); } }
         h
     })
+}
+/// ISOZK_OFFLINE_KEY=1, with ISOZK_NT_MIKE, ISOZK_BLIND >= 2 and ISOZK_OFFLINE_C: the off-line one-show credential
+/// that reveals the MIKE secret (paper, App. "One-show credentials", the variant that reveals the key). The scalar xi
+/// is the second hidden attribute, tied to the scalar of the key generation that the presentation proves; the
+/// presentation discloses n = H(xi, rho) and the response c xi + rho.
+pub fn keyrev() -> Option<String> { std::env::var("ISOZK_OFFLINE_KEY").ok() }
+pub fn mike_scalar(ri: &rev::RevIn) -> F {
+    let mut b = vec![0u8; 64.max(ri.x.len())]; for i in 0..ri.e { b[i / 8] |= (rev::bit(&ri.x, i) as u8) << (i % 8); }
+    F { re: Fp::decode_reduce(&b), im: Fp::decode_reduce(&[0u8; 8]) }
 }
 fn wrt_r() -> F { from_be_hex("0x77e57c0de") }
 pub const TAG_AON: u64 = 122; pub const TAG_AONK: u64 = 123;
@@ -922,16 +933,14 @@ pub fn small_statement(cc: &mut Circ, p: &P2, kind: &str, tamper: u8) -> Vec<(St
     let wit = cc.wit; let mut rep = vec![]; let g0 = cc.gates.len();
     let sv = from_be_hex("0x5ec2e7"); let rv = from_be_hex("0x2a11d0b1");
     let t = |k: u8, v: F| if !wit && tamper == k { v.add(&one()) } else { v };
+    if kind == "aon" {
+        let r = rec_make(p, &sv, &[], &rv);
+        let pv = Rec { a1: t(1, r.a1), ct: vec![t(2, r.ct[0].clone())], kappa: t(3, r.kappa) };
+        rec_statement(cc, p, &pv, if wit { Some((&sv, &[], &rv)) } else { None });
+        rep.push((kind.to_string(), cc.gates.len() - g0)); return rep;
+    }
     let sw = cc.inp(if wit { sv.clone() } else { fz() }); in_fp_bits(cc, sw);
     match kind {
-        "aon" => {
-            let rw = cc.inp(if wit { rv.clone() } else { fz() }); in_fp_bits(cc, rw);
-            let a1 = h2_native(p, &sv, &rv, TAG_COMMIT); let gv = h2_native(p, &sv, &a1, TAG_AON);
-            let ct = rv.add(&gv); let kap = h2_native(p, &rv, &a1, TAG_AONK);
-            let a1w = h2(cc, p, sw, rw, TAG_COMMIT); eq_const(cc, a1w, &t(1, a1));
-            let gw = h2(cc, p, sw, a1w, TAG_AON); let ctw = cc.add(rw, gw); eq_const(cc, ctw, &t(2, ct));
-            let kw = h2(cc, p, rw, a1w, TAG_AONK); eq_const(cc, kw, &t(3, kap));
-        }
         "iss" => {
             let hid = vec![c(5001), c(1990), c(5003)];
             let hw: Vec<W> = hid.iter().map(|x| cc.inp(if wit { x.clone() } else { fz() })).collect();
@@ -948,6 +957,51 @@ pub fn small_statement(cc: &mut Circ, p: &P2, kind: &str, tamper: u8) -> Vec<(St
         _ => panic!("--stmt aon|iss"),
     }
     rep.push((kind.to_string(), cc.gates.len() - g0)); rep
+}
+/// The record of all-or-nothing non-transferability (paper, Sec. "Non-transferability"): what the user sends with
+/// her request and the issuer publishes. `ct[0]` hides the randomness r of the commitment a1 and, with blind
+/// issuance, `ct[i]` the i-th hidden attribute; `kappa` is the key under which the issuer encrypts the credential.
+#[derive(Clone)]
+pub struct Rec { pub a1: F, pub ct: Vec<F>, pub kappa: F }
+/// The pad of the i-th value: G(s, a1) for i = 0, the permutation on (s, a1, i) under the same domain otherwise.
+pub fn rec_pad(p: &P2, s: &F, a1: &F, i: usize) -> F { permute_native(p, [s.clone(), a1.clone(), c(i as u64), c(TAG_AON)])[0].clone() }
+/// The commitment that a record opens: H(s, r), or H(s, hidden attributes, r) with blind issuance.
+pub fn rec_commit(p: &P2, s: &F, hidden: &[F], r: &F) -> F {
+    if hidden.is_empty() { return h2_native(p, s, r, TAG_COMMIT); }
+    let mut el = vec![s.clone()]; el.extend(hidden.iter().cloned()); el.push(r.clone()); sponge_native(p, &el, DOM_BLIND)
+}
+/// The user's side: the record values of the credential with secret s, hidden attributes and randomness r.
+pub fn rec_make(p: &P2, s: &F, hidden: &[F], r: &F) -> Rec {
+    assert!(!mimc(), "records: Poseidon2 only");
+    let a1 = rec_commit(p, s, hidden, r);
+    let mut ct = vec![r.add(&rec_pad(p, s, &a1, 0))];
+    for (i, h) in hidden.iter().enumerate() { ct.push(h.add(&rec_pad(p, s, &a1, i + 1))); }
+    Rec { kappa: h2_native(p, r, &a1, TAG_AONK), a1, ct }
+}
+/// Recover's first half (paper, App. "Consistency and all-or-nothing non-transferability"): from a secret and the
+/// public (a1, ct), the hidden attributes, r and the key, or None if the commitment does not open with s.
+pub fn rec_open(p: &P2, s: &F, a1: &F, ct: &[F]) -> Option<(Vec<F>, F, F)> {
+    let r = ct[0].sub(&rec_pad(p, s, a1, 0));
+    let hidden: Vec<F> = (1..ct.len()).map(|i| ct[i].sub(&rec_pad(p, s, a1, i))).collect();
+    if !eq(&rec_commit(p, s, &hidden, &r), a1) { return None; }
+    let kappa = h2_native(p, &r, a1, TAG_AONK); Some((hidden, r, kappa))
+}
+/// The statement of the record proof, from the public values alone (the issuer's side) or with the witness
+/// (s, hidden attributes, r) in F_p: a1 is their commitment, ct[i] = value_i + pad_i, kappa = G'(r, a1).
+pub fn rec_statement(cc: &mut Circ, p: &P2, pv: &Rec, w: Option<(&F, &[F], &F)>) {
+    let nh = pv.ct.len() - 1;
+    let val = |x: Option<&F>| x.cloned().unwrap_or_else(fz);
+    let sw = cc.inp(val(w.map(|x| x.0))); in_fp_bits(cc, sw);
+    let hw: Vec<W> = (0..nh).map(|i| { let h = cc.inp(val(w.map(|x| &x.1[i]))); in_fp_bits(cc, h); h }).collect();
+    let rw = cc.inp(val(w.map(|x| x.2))); in_fp_bits(cc, rw);
+    let a1w = if nh == 0 { h2(cc, p, sw, rw, TAG_COMMIT) } else { let mut e = vec![sw]; e.extend(hw.iter().cloned()); e.push(rw); sponge(cc, p, &e, DOM_BLIND) };
+    eq_const(cc, a1w, &pv.a1);
+    let g0 = h2(cc, p, sw, a1w, TAG_AON); let c0 = cc.add(rw, g0); eq_const(cc, c0, &pv.ct[0]);
+    for i in 0..nh {
+        let iw = cc.konst(c(i as u64 + 1)); let tg = cc.konst(c(TAG_AON));
+        let g = permutation(cc, p, [sw, a1w, iw, tg])[0]; let ci = cc.add(hw[i], g); eq_const(cc, ci, &pv.ct[i + 1]);
+    }
+    let kw = h2(cc, p, rw, a1w, TAG_AONK); eq_const(cc, kw, &pv.kappa);
 }
 /// ISOZK_BSIG=1: the blind signature of the paper (Sec. "Blind signatures and blind issuance"). The signer signs
 /// (tau_b, c) with c = H(m, r); the signature on m is a proof for the statement (pk, m) with witness (sigma, c, r).
@@ -1201,7 +1255,9 @@ pub fn mock_cred(p: &P2, k: usize) -> (Cred, Vec<F>, F, F) {
     // disclosed; a presentation discloses the serial number n = H(s, rho) and, for the verifier's challenge c, the
     // response t = c s + rho. Two presentations with one serial number and different c give s = (t - t')/(c - c').
     let offline = match (std::env::var("ISOZK_OFFLINE_C").ok(), blind_hidden()) {
-        (Some(cv), Some(h)) => { let ch = from_be_hex(&cv); let t = ch.mul(&sv).add(&h[0]); let n = h2_native(p, &sv, &h[0], TAG_SERIAL); Some((ch, t, n)) }
+        (Some(cv), Some(h)) => {
+            let base = match (keyrev(), nt_mike()) { (Some(_), Some(ri)) => mike_scalar(&ri), _ => sv.clone() };
+            let ch = from_be_hex(&cv); let t = ch.mul(&base).add(&h[0]); let n = h2_native(p, &base, &h[0], TAG_SERIAL); Some((ch, t, n)) }
         _ => None,
     };
     // ISOZK_WRT=1: the commitment c' = H(s, r') with respect to which the presentation is made
@@ -1240,7 +1296,7 @@ pub fn mock_nt_mike(p: &P2, ri: &rev::RevIn, depth: usize) -> Nt {
 }
 /// The binding to a MIKE key: key generation from the secret scalar, j of the codomain, its F_p parts, then the
 /// registry membership and s = H(H(j_0, j_1^2), t) as for the walk.
-fn nontransfer_mike(cc: &mut Circ, p: &P2, nt: &Nt, ri: &rev::RevIn, wit: bool) -> (W, rev::X1, rev::Fb) {
+fn nontransfer_mike(cc: &mut Circ, p: &P2, nt: &Nt, ri: &rev::RevIn, wit: bool) -> (W, rev::X1, rev::Fb, Vec<W>) {
     let kg = rev::keygen_curve(cc, ri);
     // A = 4 A24 / C24 - 2, as a witness checked by A C24 = 4 A24 - 2 C24
     let (a24v, c24v) = (cc.v(kg.a24), cc.v(kg.c24));
@@ -1266,7 +1322,7 @@ fn nontransfer_mike(cc: &mut Circ, p: &P2, nt: &Nt, ri: &rev::RevIn, wit: bool) 
     let root = if !wit && opts().tamper == 5 { nt.root.add(&one()) } else { nt.root.clone() };
     eq_const(cc, cur, &root);
     let kh = h2(cc, p, jp[0], j1s, TAG_KEY);
-    (h2(cc, p, kh, tw, TAG_S), kg.x1, kg.fb)
+    (h2(cc, p, kh, tw, TAG_S), kg.x1, kg.fb, kg.bits)
 }
 static NT_KG: std::sync::Mutex<Option<(rev::X1, rev::Fb)>> = std::sync::Mutex::new(None);
 /// ISOZK_NT=len,depth turns on non-transferability with a walk of `len` steps and a registry of depth `depth`.
@@ -1277,12 +1333,13 @@ fn credential(cc: &mut Circ, p: &P2, a_pk: &F, jparts: [W; 2], cr: &Cred, attrs:
     let g0 = cc.gates.len();
     let aw: Vec<W> = (0..cr.k).map(|i| cc.inp(attrs.get(i).cloned().unwrap_or(fz()))).collect();
     let sw = cc.inp(sv.clone()); let rw = cc.inp(rv.clone());
+    let mut xi_bits: Option<Vec<W>> = None;
     if let Some((len, depth)) = nt_params() {
         let g1 = cc.gates.len();
         let wit = cc.wit;
         if let Some(ri) = nt_mike() {
             let nt = mock_nt_mike(p, &ri, depth);
-            let (sb, x1, fb) = nontransfer_mike(cc, p, &nt, &ri, wit); cc.equal(sw, sb);
+            let (sb, x1, fb, kb) = nontransfer_mike(cc, p, &nt, &ri, wit); cc.equal(sw, sb); xi_bits = Some(kb);
             if wit { let _ = NT_RANGE.set((g1, cc.gates.len())); eprintln!("non-transferability: MIKE key generation (e = {}), registry of depth {depth}: {} gates, {} x-only rows, {} addition rows", ri.e, cc.gates.len() - g1, x1.rows.len(), fb.rows.len()); }
             *NT_KG.lock().unwrap() = Some((x1, fb));
         } else {
@@ -1307,6 +1364,11 @@ fn credential(cc: &mut Circ, p: &P2, a_pk: &F, jparts: [W; 2], cr: &Cred, attrs:
         if let Some((ch, t, n)) = &cr.offline {
             // off-line: hw[0] is rho, hidden; n = H(s, rho) and t = c s + rho are disclosed
             in_fp(cc, hw[0]);
+            // the secret that a second showing reveals: s, or the MIKE scalar, the sum of the bits of key generation
+            let sw = match (keyrev(), &xi_bits) {
+                (Some(_), Some(b)) => { let mut acc = b[0]; for k in 1..b.len() { acc = cc.lin(one(), acc, pow2(k), Some(b[k]), fz()); } cc.equal(acc, hw[1]); hw[1] }
+                (Some(_), None) => panic!("ISOZK_OFFLINE_KEY needs ISOZK_NT with ISOZK_NT_MIKE"),
+                _ => sw };
             let nw = h2(cc, p, sw, hw[0], TAG_SERIAL);
             let np = if !wit && opts().tamper == 10 { n.add(&one()) } else { n.clone() };
             eq_const(cc, nw, &np);
