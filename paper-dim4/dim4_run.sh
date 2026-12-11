@@ -9,9 +9,10 @@
 # 2. the paper's benchmark session (bench/paper_session.sh), for both;
 # 3. a one-page summary and one archive to send back.
 #
-# By default one build, the crate as it is (A-exponentiation). With
-# DIM4_BUILDS="A B" a second one follows, B-divsteps, which differs only in
-# the field inversion (the lab feature divstep-inv).
+# By default one build, C-light-primes: the crate with the lab feature
+# light-primes, the signers' lighter primality. DIM4_BUILDS chooses others,
+# one session each: A-default (the crate as it is), B-divsteps (the lab
+# feature divstep-inv, the field inversion), for instance DIM4_BUILDS="A C".
 #
 # Every line this prints starts with [DIM4SQI]. It uses the compact format
 # only: no uncompressed rows, no explicit entry, no PRISM-4D, no NACRE, no
@@ -23,7 +24,7 @@ CORE="${1:-11}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 BENCH="$HERE/bench"
-BUILDS="${DIM4_BUILDS:-A}"
+BUILDS="${DIM4_BUILDS:-C}"
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
 RUN="${DIM4_OUT:-$BENCH/sessions/DIM4SQI-$(date -u +%Y-%m-%d-%H%M)-$COMMIT}"
 mkdir -p "$RUN"
@@ -40,8 +41,12 @@ banner() {
 }
 # run a command, every line of its output tagged and logged
 tagged() { "$@" 2>&1 | sed -u 's/^/[DIM4SQI]   /' | tee -a "$LOG"; return "${PIPESTATUS[0]}"; }
-name_of() { if [ "$1" = A ]; then echo "A-exponentiation"; else echo "B-divsteps"; fi; }
-feat_of() { if [ "$1" = A ]; then echo ""; else echo "divstep-inv"; fi; }
+name_of() { case "$1" in A) echo "A-default";; B) echo "B-divsteps";; *) echo "C-light-primes";; esac; }
+# features of the bench crate, of sqisign-rs in the tests, and of the KAT crate
+feat_of() { case "$1" in A) echo "";; B) echo "divstep-inv";; *) echo "light-primes";; esac; }
+tfeat_of() { case "$1" in A) echo "compact";; B) echo "compact sqisign-verify/divstep-inv";; *) echo "compact light-primes";; esac; }
+kfeat_of() { case "$1" in A) echo "";; B) echo "sqisign-verify/divstep-inv";; *) echo "sqisign-rs/light-primes";; esac; }
+what_of() { case "$1" in A) echo "the crate as it is";; B) echo "field inversion by division steps (lab feature divstep-inv)";; *) echo "signers with the lighter primality (lab feature light-primes)";; esac; }
 
 banner "START  commit $COMMIT  core $CORE  builds: $BUILDS"
 {
@@ -60,6 +65,7 @@ grep -q "light-noprime" "$BENCH/src/paper.rs" 2>/dev/null || missing="$missing, 
 grep -q "compact_sign_stats_reference" "$ROOT/crates/sqisign-rs/src/compact.rs" 2>/dev/null || missing="$missing, the signer that reduces the lattice once per commitment"
 grep -q "PAPER_FEATURES" "$BENCH/paper_session.sh" 2>/dev/null || missing="$missing, paper_session.sh with PAPER_FEATURES"
 case " $BUILDS " in *" B "*) [ -f "$ROOT/crates/verify/src/fp/inv_by.rs" ] || missing="$missing, fp/inv_by.rs";; esac
+case " $BUILDS " in *" C "*) grep -q "^light-primes" "$BENCH/Cargo.toml" 2>/dev/null && grep -q "probab_prime_for_squares" "$ROOT/crates/sqisign-rs/src/quat/stdorder.rs" 2>/dev/null || missing="$missing, the feature light-primes";; esac
 if [ -n "$missing" ]; then
   say "STOP: this is not the tree this run is for. Missing:${missing#,}."
   say "Nothing was run. This needs main of anchorageoss/sqisign-rs at 389890d or later."
@@ -77,11 +83,11 @@ else
   for b in $BUILDS; do
     n="$(name_of "$b")"; f="$(feat_of "$b")"
     banner "STEP 1 of 3: TESTS, build $n"
-    vf="compact${f:+ sqisign-verify/$f}"
+    vf="$(tfeat_of "$b")"; kf="$(kfeat_of "$b")"
     if ( cd "$ROOT" && tagged cargo test --release -p sqisign-rs --features "$vf" \
            --test light --test one_half --test two_point --test half_chains \
            --test compact_rejections --test compact_roundtrip --test compact_vectors ) \
-       && ( cd "$ROOT" && tagged cargo test --release -p sqisign-kat ${f:+--features "sqisign-verify/$f"} --test kat ); then
+       && ( cd "$ROOT" && tagged cargo test --release -p sqisign-kat ${kf:+--features "$kf"} --test kat ); then
       say "TESTS PASSED, build $n"
       echo "$n: PASSED (dimension-4 suites and known-answer tests)" >> "$RUN/TESTS.txt"
     else
@@ -106,7 +112,7 @@ for b in $BUILDS; do
   {
     echo "DIM4SQI: Improving the Efficiency of 4-Dimensional SQIsign (Ray, Barreto; ePrint 2026/2906)"
     echo "This folder: one session of paper_session.sh, compact format, build $n."
-    echo "bench features: '${f}'; field inversion: $([ "$b" = A ] && echo exponentiation || echo 'division steps (lab feature divstep-inv)')"
+    echo "bench features: '${f}'; $(what_of "$b")"
     echo "commit: $(git -C "$ROOT" rev-parse HEAD 2>/dev/null); pinned core: $CORE"
     echo "The three rows this run is about, per level: dim4-<level>-verify-two-onehalf (as published),"
     echo "  ...-light (lighter fixed part), ...-light-noprime (the same without the primality test)."

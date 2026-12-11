@@ -3,8 +3,8 @@
 
     dim4_summary.py <run-dir>
 
-<run-dir> holds one session directory per build (A-exponentiation and,
-when asked for, B-divsteps), each with the numbers.json that
+<run-dir> holds one session directory per build (C-light-primes by
+default; A-default and B-divsteps when asked for), each with the numbers.json that
 paper_report.py wrote. Only the rows of the compact format are read. Prints
 the summary and writes it to <run-dir>/DIM4SQI-SUMMARY.txt. Every line
 starts with the tag, so a fragment of it still says what it is.

@@ -1,0 +1,8 @@
+6c09eaf28092ceb2a40de6c29f1a0dbcf04399e96b9a24d197dac1464ebd8144  crates/sqisign-rs/Cargo.toml
+94990e027f5e8ebacfa60c1dd2baefda96af615d535a3a74e6bfa054d19f8b51  crates/sqisign-rs/src/compact.rs
+2e4bfbf7ebb13456c2d820b150c46b3547e22fa855fcaa8de12b1d653b01a4af  crates/sqisign-rs/src/mp/prime.rs
+3712a58c5b1e3d02cee60b39b50489d73d9fb31c69d98f76df6877e0055b654f  crates/sqisign-rs/src/quat/qlapoty.rs
+2f38b192f434f90bf4c3541beabefd0c9c3a7eac672f28e6402063fdd170c8ff  crates/sqisign-rs/src/quat/stdorder.rs
+0e76b946483a5eee65c04bf18d366e396c5632b7628cb8debf5b2bcaac6f7c42  crates/verify/src/hd/goodness.rs
+6a0ca606af5199b613fe322fc07161a6cf89ea5740155adefb12003433d48036  crates/verify/src/hd/mod.rs
+2bad1d0276a8ad125f244d2fd275cf2de7aa1ac6b7cd10bdb1f8270670ebd4ef  paper-dim4/bench/Cargo.toml
