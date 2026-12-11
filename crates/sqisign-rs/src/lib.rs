@@ -48,6 +48,7 @@ pub mod mp;
 pub mod precomp;
 #[cfg(feature = "prism4d")]
 pub mod prism4d;
+pub mod profile;
 pub mod quat;
 pub mod sqisign;
 

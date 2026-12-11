@@ -23,7 +23,7 @@ It runs unattended. Every line it prints starts with `[DIM4SQI]`.
 
 ## What it does
 
-1. Tests: the dimension-4 suites (`light`, `one_half`, `two_point`,
+1. Tests: the dimension-4 suites (`light`, `one_half`, `two_point`, `response_loop`,
    `compact_rejections`, `compact_roundtrip`,
    `compact_vectors`) and the known-answer tests.
 2. Benchmark: one session of `paper_session.sh`, built with the lab feature

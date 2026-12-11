@@ -30,6 +30,10 @@ prism4d = ["compact", "sqisign-verify/prism4d"]
 # matrix of each response lattice and the re-encodings of each signature
 # under every hint pair of its commitment curve.
 instrument = ["compact", "sqisign-verify/instrument"]
+# Test and measurement builds only: `compact_sign_stats_reference`, the
+# compact signer with its good-degree loop as it was before it reduced the
+# response lattice once per commitment, for the test that the two sign alike.
+reference-loop = ["compact"]
 # Lab: where a probable-prime test only guards a sum of two squares that is
 # then checked, run its sieve and Baillie-PSW part only; and let the compact
 # signer accept a degree when the verifier's own norm equation succeeds,

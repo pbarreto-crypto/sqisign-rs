@@ -50,6 +50,7 @@ use crate::id2iso::{
     kernel_dlogs_to_ideal_even,
 };
 use crate::mp::{DefaultDomain, Ibz, Rng, ShakeRng};
+use crate::profile;
 use crate::quat::{Mat2x2, QuatIdeal, Vec2};
 use crate::sqisign::Params;
 use zeroize::{Zeroize, Zeroizing};
@@ -150,7 +151,6 @@ pub fn compact_keygen<L: HdLevel, const N: usize>(
 ) -> Option<(CompactPublicKey<L>, CompactSecretKey<L, N>)> {
     let alg = &params.alg;
     let act = &params.act;
-    let f = L::TWO_ADIC_EXPONENT;
     let mut rng = seeded(entropy, b"ckg")?;
     loop {
         let Some(ideal) = QuatIdeal::random_given_prime_norm(&params.sec_degree, alg, &mut rng)
@@ -164,36 +164,49 @@ pub fn compact_keygen<L: HdLevel, const N: usize>(
         };
         drop(Zeroizing::new(beta));
         let ideal = Zeroizing::new(ideal);
-        let Some((mut curve, b_0_two)) =
+        let Some((curve, b_0_two)) =
             arbitrary_isogeny_evaluation::<L, N>(&ideal, alg, act, &mut rng)
         else {
             continue;
         };
         let b_0_two = Zeroizing::new(b_0_two);
-        curve.normalize();
-        let Some((basis, hp, hq)) = hinted_basis::<L>(&curve) else {
+        let Some(pair) = compact_key_from_images(curve, &b_0_two, ideal) else {
             continue;
         };
-        let Some(mat) = change_of_basis_matrix_tate::<L, N>(&basis, &b_0_two, &mut curve, f)
-            .map(Zeroizing::new)
-        else {
-            continue;
-        };
-        let mut pk_curve = curve.clone();
-        pk_curve.is_a24_computed_and_normalized = false;
-        return Some((
-            CompactPublicKey {
-                a_pk: pk_curve.a.clone(),
-                hint_p: hp,
-                hint_q: hq,
-            },
-            CompactSecretKey {
-                curve,
-                secret_ideal: *ideal,
-                mat_bpkcan_to_bpk0: *mat,
-            },
-        ));
+        return Some(pair);
     }
+}
+
+/// The end of compact key generation: from `E_pk` and the images of
+/// `E_0`'s basis at `2^f` under the secret isogeny, the public key (the
+/// curve and its two hints) and the secret key (the ideal and the change
+/// of basis from the hinted basis to the images, modulo `2^f`). `None` if
+/// the hint search or a discrete logarithm fails. Key generation ends
+/// here.
+pub(crate) fn compact_key_from_images<L: HdLevel, const N: usize>(
+    mut curve: EcCurve<L>,
+    b_0_two: &EcBasis<L>,
+    ideal: Zeroizing<QuatIdeal<N>>,
+) -> Option<(CompactPublicKey<L>, CompactSecretKey<L, N>)> {
+    let f = L::TWO_ADIC_EXPONENT;
+    curve.normalize();
+    let (basis, hp, hq) = hinted_basis::<L>(&curve)?;
+    let mat =
+        change_of_basis_matrix_tate::<L, N>(&basis, b_0_two, &mut curve, f).map(Zeroizing::new)?;
+    let mut pk_curve = curve.clone();
+    pk_curve.is_a24_computed_and_normalized = false;
+    Some((
+        CompactPublicKey {
+            a_pk: pk_curve.a.clone(),
+            hint_p: hp,
+            hint_q: hq,
+        },
+        CompactSecretKey {
+            curve,
+            secret_ideal: *ideal,
+            mat_bpkcan_to_bpk0: *mat,
+        },
+    ))
 }
 
 /// Encode a compact public key; returns the length.
@@ -298,6 +311,7 @@ pub fn compact_sign_records<L: HdLevel, const N: usize>(
         entropy,
         out,
         MAX_RESPONSE_TRIES,
+        ResponseLoop::Once,
         &mut rec,
     )?;
     Ok((n, stats, rec))
@@ -332,7 +346,66 @@ pub fn compact_sign_stats_with_budget<L: HdLevel, const N: usize>(
     max_tries: usize,
 ) -> Result<(usize, CompactSignStats), CompactSignError> {
     let mut rec = SignRecords::default();
-    sign_with_budget(params, pk, sk, msg, entropy, out, max_tries, &mut rec)
+    sign_with_budget(
+        params,
+        pk,
+        sk,
+        msg,
+        entropy,
+        out,
+        max_tries,
+        ResponseLoop::Once,
+        &mut rec,
+    )
+}
+
+/// [`compact_sign_stats`] through the good-degree loop as it was before
+/// SECENG-2852: the response lattice reduced again and a quaternion built
+/// for every sample. Same signature and same counts for the same key,
+/// message and randomness; kept for the test that says so and for the
+/// bench's "before" rows; `max_tries` as in
+/// [`compact_sign_stats_with_budget`]. Test and measurement builds only
+/// (feature `reference-loop`).
+#[cfg(feature = "reference-loop")]
+pub fn compact_sign_stats_reference<L: HdLevel, const N: usize>(
+    params: &Params<N>,
+    pk: &CompactPublicKey<L>,
+    sk: &CompactSecretKey<L, N>,
+    msg: &[u8],
+    entropy: &mut impl Rng,
+    out: &mut [u8],
+    max_tries: usize,
+) -> Result<(usize, CompactSignStats), CompactSignError> {
+    let mut rec = SignRecords::default();
+    sign_with_budget(
+        params,
+        pk,
+        sk,
+        msg,
+        entropy,
+        out,
+        max_tries,
+        ResponseLoop::PerSample,
+        &mut rec,
+    )
+}
+
+/// How the good-degree loop gets its samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResponseLoop {
+    /// The response lattice reduced once per commitment
+    /// ([`crate::quat::lattice::BallSampler`]).
+    Once,
+    /// `sample_from_ball` per sample: the loop before SECENG-2852.
+    #[cfg_attr(not(feature = "reference-loop"), allow(dead_code))]
+    PerSample,
+}
+
+/// A sample of the good-degree loop: its coefficients on the basis of the
+/// response lattice, or the quaternion already built from them.
+enum Response<const N: usize> {
+    Coefficients(Zeroizing<crate::quat::Vec4<N>>),
+    Element(Zeroizing<crate::quat::QuatAlgElem<N>>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -344,6 +417,7 @@ fn sign_with_budget<L: HdLevel, const N: usize>(
     entropy: &mut impl Rng,
     out: &mut [u8],
     max_tries: usize,
+    response_loop: ResponseLoop,
     rec: &mut SignRecords<N>,
 ) -> Result<(usize, CompactSignStats), CompactSignError> {
     use CompactSignError as E;
@@ -355,7 +429,16 @@ fn sign_with_budget<L: HdLevel, const N: usize>(
         MAX_COMMITMENTS * (MAX_RESPONSE_TRIES / max_tries.clamp(1, MAX_RESPONSE_TRIES));
     for _ in 0..commitments {
         match sign_one_commitment(
-            params, pk, sk, msg, &mut rng, out, &mut stats, max_tries, rec,
+            params,
+            pk,
+            sk,
+            msg,
+            &mut rng,
+            out,
+            &mut stats,
+            max_tries,
+            response_loop,
+            rec,
         ) {
             Ok(n) => return Ok((n, stats)),
             // failures of this commitment: try another
@@ -381,6 +464,7 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
     out: &mut [u8],
     stats: &mut CompactSignStats,
     max_tries: usize,
+    response_loop: ResponseLoop,
     rec: &mut SignRecords<N>,
 ) -> Result<usize, CompactSignError> {
     use CompactSignError as E;
@@ -394,6 +478,7 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
 
     // commitment (round 3)
     let (mut e_com, b_com, ideal_commit) = loop {
+        let t = profile::now();
         let Some(ideal) =
             QuatIdeal::random_given_prime_norm(&params.sec_degree, alg, rng).map(Zeroizing::new)
         else {
@@ -405,10 +490,15 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
         };
         drop(Zeroizing::new(beta));
         let ideal = Zeroizing::new(ideal);
-        if let Some((e, b)) = arbitrary_isogeny_evaluation::<L, N>(&ideal, alg, act, rng) {
+        profile::add(profile::HD_COMMIT_IDEAL, t);
+        let t = profile::now();
+        let evaluated = arbitrary_isogeny_evaluation::<L, N>(&ideal, alg, act, rng);
+        profile::add(profile::HD_COMMIT_ISOGENY, t);
+        if let Some((e, b)) = evaluated {
             break (e, Zeroizing::new(b), ideal);
         }
     };
+    let t = profile::now();
     e_com.normalize();
     let a_com = e_com.a.clone();
     let (b_com_can, hp_com, hq_com) = hinted_basis::<L>(&e_com).ok_or(E::CommitmentBasis)?;
@@ -416,8 +506,10 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
         change_of_basis_matrix_tate::<L, N>(&b_com_can, &b_com, &mut e_com, f)
             .ok_or(E::CommitmentBasis)?,
     );
+    profile::add(profile::HD_COMMIT_BASIS, t);
 
     // challenge: SHAKE256("SQI" || pk || A_com || msg), λ bits
+    let t = profile::now();
     let mut pkb = [0u8; MAX_PK_WIRE_BYTES];
     let n = compact_public_key_to_bytes(pk, &mut pkb).ok_or(E::Encode)?;
     let mut chal = [0u8; MAX_CHAL_BYTES];
@@ -435,6 +527,7 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
         kernel_dlogs_to_ideal_even(&vec, L::LAMBDA, alg, act).ok_or(E::Challenge)?;
     let (ideal_chall_two, chall_split) =
         (Zeroizing::new(ideal_chall_two), Zeroizing::new(chall_split));
+    profile::add(profile::HD_CHALLENGE, t);
 
     // the response: response_element's construction once (the intersection
     // with the secret ideal, its small equivalent K' with the connecting
@@ -442,6 +535,7 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
     // ball until the degree is good: q odd, ≡ 3 mod 4, 2^e − q a probable
     // prime. (`response_element` itself would redo the lattice reduction on
     // every sample.)
+    let t = profile::now();
     let inter = Zeroizing::new(QuatIdeal::intersect_o0(
         &ideal_chall_two,
         &sk.secret_ideal,
@@ -458,6 +552,7 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
         return Err(E::NoGoodResponse);
     }
     let prod = Zeroizing::new(QuatIdeal::mul_o0(&k_ideal, &ideal_commit));
+    profile::add(profile::HD_RESPONSE_LATTICE, t);
     #[cfg(feature = "instrument")]
     rec.gram
         .push(crate::quat::ideal::product_gram_matrix(&prod, alg));
@@ -465,28 +560,47 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
     let _ = &rec;
     let mut bound = Ibz::<N>::one().mul_2exp(L::E_EMBED).sub(&Ibz::one());
     bound.set_bound(L::E_EMBED as i32 + 1);
+    // The response lattice is reduced once for the commitment; a sample is
+    // then four draws per attempt and one value of a quadratic form, and the
+    // quaternion is built for the accepted sample alone. Same attempts on
+    // the same randomness as `sample_from_ball` called per sample, which is
+    // what `ResponseLoop::PerSample` still does (identity test, SECENG-2852).
+    let t_loop = profile::now();
+    let sampler = match response_loop {
+        ResponseLoop::Once => prod.ball_sampler(&bound, alg).map(Zeroizing::new),
+        ResponseLoop::PerSample => None,
+    };
     let mut found = None;
     for _ in 0..max_tries {
         stats.response_samples += 1;
-        let Some((gamma, mut q)) = prod
-            .sample_from_ball(&bound, alg, rng)
-            .map(|(g, q)| (Zeroizing::new(g), q))
-        else {
+        let sample = match response_loop {
+            ResponseLoop::Once => sampler.as_ref().and_then(|s| {
+                let (y, q) = s.draw(rng)?;
+                Some((Response::Coefficients(Zeroizing::new(y)), q))
+            }),
+            ResponseLoop::PerSample => prod
+                .sample_from_ball(&bound, alg, rng)
+                .map(|(g, q)| (Response::Element(Zeroizing::new(g)), q)),
+        };
+        let Some((gamma, mut q)) = sample else {
             continue;
         };
+        let t = profile::now();
         q.set_bound(L::E_EMBED as i32 + 1);
-        if q.is_zero() || !q.is_odd() || q.modulo(&four).cmp_i32(3) != core::cmp::Ordering::Equal {
+        let odd_3_mod_4 =
+            !q.is_zero() && q.is_odd() && q.modulo(&four).cmp_i32(3) == core::cmp::Ordering::Equal;
+        let in_range = odd_3_mod_4 && q < two_e;
+        profile::add(profile::LOOP_PARITY, t);
+        if !in_range {
             continue;
         }
-        if q >= two_e {
-            continue;
-        }
-        // The verifier's own test (forty Miller-Rabin rounds on 2^e − q
-        // with the first forty primes as bases) and its bound on
-        // m = v_2(a_2), so that no signature produced here is rejected for
-        // either reason.
+        // The verifier's own test (trial division of 2^e − q by the first
+        // forty primes, then forty Miller-Rabin rounds with them as bases,
+        // leaving at the first that fails) and its bound on m = v_2(a_2),
+        // so that no signature produced here is rejected for either reason.
         stats.primality_tests += 1;
         let q6 = to_u6(&q);
+        let t = profile::now();
         // Lab (feature light-primes): the trial division only; the norm
         // equation below is then the test, as in the verifier without its
         // primality test.
@@ -495,17 +609,30 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
         } else {
             is_good_degree(L::E_EMBED, &q6)
         };
+        profile::add(profile::LOOP_GOODNESS, t);
         if !good {
             continue;
         }
-        match norm_equation_2f_minus_q(L::E_EMBED, &q6) {
-            Some((_, a2)) if a2.trailing_zeros() as usize <= MAX_GLUING_M => {}
-            _ => continue,
+        let t = profile::now();
+        let glues = matches!(
+            norm_equation_2f_minus_q(L::E_EMBED, &q6),
+            Some((_, a2)) if a2.trailing_zeros() as usize <= MAX_GLUING_M
+        );
+        profile::add(profile::LOOP_NORM_EQUATION, t);
+        if !glues {
+            continue;
         }
         found = Some((gamma, q));
         break;
     }
-    let (gamma, q) = found.ok_or(E::NoGoodResponse)?;
+    profile::add(profile::HD_LOOP, t_loop);
+    let t_response = profile::now();
+    let (gamma, q) = match (found.ok_or(E::NoGoodResponse)?, sampler.as_ref()) {
+        ((Response::Element(g), q), _) => (g, q),
+        ((Response::Coefficients(y), q), Some(s)) => (Zeroizing::new(s.element(&y)), q),
+        // coefficients come from the sampler
+        ((Response::Coefficients(_), _), None) => return Err(E::NoGoodResponse),
+    };
 
     // ε = β̄ γ' (the n(K') factor sits in the content) and its action matrix
     // The challenge ideal is `I_c · s` with `s` the split element (`1`, or
@@ -583,6 +710,7 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
         out,
     )
     .ok_or(E::Encode)?;
+    profile::add(profile::HD_RESPONSE, t_response);
     Ok(n)
 }
 

@@ -44,7 +44,7 @@ tagged() { "$@" 2>&1 | sed -u 's/^/[DIM4SQI]   /' | tee -a "$LOG"; return "${PIP
 name_of() { case "$1" in A) echo "A-default";; B) echo "B-divsteps";; *) echo "C-light-primes";; esac; }
 # features of the bench crate, of sqisign-rs in the tests, and of the KAT crate
 feat_of() { case "$1" in A) echo "";; B) echo "divstep-inv";; *) echo "light-primes";; esac; }
-tfeat_of() { case "$1" in A) echo "compact";; B) echo "compact sqisign-verify/divstep-inv";; *) echo "compact light-primes";; esac; }
+tfeat_of() { case "$1" in A) echo "compact reference-loop";; B) echo "compact reference-loop sqisign-verify/divstep-inv";; *) echo "compact reference-loop light-primes";; esac; }
 kfeat_of() { case "$1" in A) echo "";; B) echo "sqisign-verify/divstep-inv";; *) echo "sqisign-rs/light-primes";; esac; }
 what_of() { case "$1" in A) echo "the crate as it is";; B) echo "field inversion by division steps (lab feature divstep-inv)";; *) echo "signers with the lighter primality (lab feature light-primes)";; esac; }
 
@@ -63,6 +63,7 @@ grep -q "skip_primality" "$ROOT/crates/verify/src/hd/self_contained.rs" 2>/dev/n
 [ -f "$ROOT/crates/sqisign-rs/tests/light.rs" ] || missing="$missing, tests/light.rs"
 grep -q "light-noprime" "$BENCH/src/paper.rs" 2>/dev/null || missing="$missing, the benchmark rows of the lighter verifier"
 grep -q "PAPER_FEATURES" "$BENCH/paper_session.sh" 2>/dev/null || missing="$missing, paper_session.sh with PAPER_FEATURES"
+grep -q "compact_sign_stats_reference" "$ROOT/crates/sqisign-rs/src/compact.rs" 2>/dev/null || missing="$missing, the signer that reduces the lattice once per commitment"
 case " $BUILDS " in *" B "*) [ -f "$ROOT/crates/verify/src/fp/inv_by.rs" ] || missing="$missing, fp/inv_by.rs";; esac
 case " $BUILDS " in *" C "*) grep -q "^light-primes" "$BENCH/Cargo.toml" 2>/dev/null && grep -q "probab_prime_for_squares" "$ROOT/crates/sqisign-rs/src/quat/stdorder.rs" 2>/dev/null || missing="$missing, the feature light-primes";; esac
 if [ -n "$missing" ]; then
@@ -70,7 +71,7 @@ if [ -n "$missing" ]; then
   say "Nothing was run. Take the newest commit of pbarreto-crypto/sqisign-rs."
   exit 2
 fi
-say "code check: lighter verifier, light-primes, tests and benchmark rows are present"
+say "code check: lighter verifier, current signer, light-primes, tests and benchmark rows are present"
 
 # ---- 1. tests
 : > "$RUN/TESTS.txt"
@@ -84,7 +85,7 @@ else
     banner "STEP 1 of 3: TESTS, build $n"
     vf="$(tfeat_of "$b")"; kf="$(kfeat_of "$b")"
     if ( cd "$ROOT" && tagged cargo test --release -p sqisign-rs --features "$vf" \
-           --test light --test one_half --test two_point \
+           --test light --test one_half --test two_point --test response_loop \
            --test compact_rejections --test compact_roundtrip --test compact_vectors ) \
        && ( cd "$ROOT" && tagged cargo test --release -p sqisign-kat ${kf:+--features "$kf"} --test kat ); then
       say "TESTS PASSED, build $n"
