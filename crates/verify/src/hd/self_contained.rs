@@ -587,6 +587,20 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
         return Err(HdReject::PairingOrder);
     }
     prof.sub_add(16, prof.now() - tp);
+    // Compact format: of the four multiples of the response matrix by 1,
+    // -1, 1 + 2^(r-1) and -1 - 2^(r-1), which the chain does not tell
+    // apart, the signature carries one (the aggressive decoder makes this
+    // test for its own scalars).
+    if label.is_none()
+        && !crate::hd::aggressive::scalars_are_canonical(
+            sig.resp_a,
+            sig.resp_b,
+            sig.resp_c_or_d,
+            L::R,
+        )
+    {
+        return Err(HdReject::NonCanonicalResponse);
+    }
     // The degree as a residue modulo 2^r: the stated one, or, in the
     // aggressive format, -(1 + c^2) for the label c (`sig.q` is not read).
     let q4 = match label {

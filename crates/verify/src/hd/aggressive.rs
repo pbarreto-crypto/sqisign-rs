@@ -444,12 +444,18 @@ pub fn aggressive_to_compact<L: HdLevel>(
         Some((x, y)) if x.low_w() == b1 && y.low_w() == b2 => {}
         _ => return Err(HdReject::NormEquation),
     }
-    let mask = W::mask(L::R);
+    // the compact format has its own canonical multiple of the scalars
+    let (a, b, c_or_d) = canonical_scalars(
+        b1.wrapping_mul(sig.a),
+        b1.wrapping_mul(sig.b),
+        b1.wrapping_mul(sig.c_or_d),
+        L::R,
+    );
     Ok(ParsedSignature {
         a_com: sig.a_com.clone(),
-        a: b1.wrapping_mul(sig.a) & mask,
-        b: b1.wrapping_mul(sig.b) & mask,
-        c_or_d: b1.wrapping_mul(sig.c_or_d) & mask,
+        a,
+        b,
+        c_or_d,
         q,
         hint_com_p: sig.hint_com_p,
         hint_com_q: sig.hint_com_q,

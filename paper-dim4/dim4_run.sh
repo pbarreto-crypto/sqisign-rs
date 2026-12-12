@@ -64,6 +64,7 @@ grep -q "skip_primality" "$ROOT/crates/verify/src/hd/self_contained.rs" 2>/dev/n
 grep -q "light-noprime" "$BENCH/src/paper.rs" 2>/dev/null || missing="$missing, the benchmark rows of the lighter verifier"
 grep -q "PAPER_FEATURES" "$BENCH/paper_session.sh" 2>/dev/null || missing="$missing, paper_session.sh with PAPER_FEATURES"
 grep -q "compact_sign_stats_reference" "$ROOT/crates/sqisign-rs/src/compact.rs" 2>/dev/null || missing="$missing, the signer that reduces the lattice once per commitment"
+grep -q "response_not_unique" "$ROOT/crates/sqisign-rs/src/compact.rs" 2>/dev/null && grep -q "NonCanonicalResponse" "$ROOT/crates/verify/src/hd/self_contained.rs" 2>/dev/null || missing="$missing, the rules against second signatures (primitive response, 9q >= 2^e, canonical scalars)"
 case " $BUILDS " in *" B "*) [ -f "$ROOT/crates/verify/src/fp/inv_by.rs" ] || missing="$missing, fp/inv_by.rs";; esac
 case " $BUILDS " in *" C "*) grep -q "^light-primes" "$BENCH/Cargo.toml" 2>/dev/null && grep -q "probab_prime_for_squares" "$ROOT/crates/sqisign-rs/src/quat/stdorder.rs" 2>/dev/null || missing="$missing, the feature light-primes";; esac
 if [ -n "$missing" ]; then

@@ -78,3 +78,8 @@ light-primes = ["sqisign-rs/light-primes"]
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# Rational multiples of a response, given to every verifier.
+[[bin]]
+name = "multiples"
+path = "src/multiples.rs"

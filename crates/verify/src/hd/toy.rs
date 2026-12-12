@@ -282,6 +282,7 @@ pub fn toy_transcript<L: HdLevel>(seed: u64, q: u64) -> Result<ToyTranscript<L>,
     let c = s.wrapping_mul(w(n21)).wrapping_neg() & mask;
     let d = s.wrapping_mul(w(n11)) & mask;
     let c_or_d = if a.is_odd() { c } else { d };
+    let (a, b, c_or_d) = crate::hd::aggressive::canonical_scalars(a, b, c_or_d, L::R);
 
     Ok(ToyTranscript {
         pk,
