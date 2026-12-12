@@ -7,7 +7,8 @@
 #
 # 1. the correctness tests of the dimension-4 scheme, for both builds;
 # 2. the paper's benchmark session (bench/paper_session.sh), for both;
-# 3. a one-page summary and one archive to send back.
+# 3. a one-page summary, one archive, and the same results printed as a
+#    block of text to copy and paste (bench/dim4_paste.py).
 #
 # By default one build, C-light-primes: the crate with the lab feature
 # light-primes, the signers' lighter primality. DIM4_BUILDS chooses others,
@@ -27,7 +28,8 @@ BENCH="$HERE/bench"
 BUILDS="${DIM4_BUILDS:-C}"
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
 RUN="${DIM4_OUT:-$BENCH/sessions/DIM4SQI-$(date -u +%Y-%m-%d-%H%M)-$COMMIT}"
-mkdir -p "$RUN"
+# If the folder cannot be made (a tree that is read-only), use a temporary one.
+mkdir -p "$RUN" 2>/dev/null || RUN="$(mktemp -d "${TMPDIR:-/tmp}/DIM4SQI-XXXXXX")"
 RUN="$(cd "$RUN" && pwd)"
 LOG="$RUN/DIM4SQI-run.log"
 
@@ -133,11 +135,16 @@ python3 "$BENCH/dim4_summary.py" "$RUN" | tee -a "$LOG"
 clean=${PIPESTATUS[0]}
 echo "finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$RUN/IDENT.txt"
 ARCHIVE="$(dirname "$RUN")/$(basename "$RUN").tar.gz"
-tar -czf "$ARCHIVE" -C "$(dirname "$RUN")" "$(basename "$RUN")"
+tar -czf "$ARCHIVE" -C "$(dirname "$RUN")" "$(basename "$RUN")" 2>/dev/null
+# The same results as text on standard output, for a machine from which no
+# file can be taken: copy the block and paste it back.
+python3 "$BENCH/dim4_paste.py" "$RUN"
 if [ "$clean" = 0 ] && [ $bench_ok = 1 ]; then
   banner "DONE: CLEAN"
 else
   banner "DONE: NOT CLEAN (see the summary above)"
 fi
-say "Send back this one file: $ARCHIVE"
+say "Send back the block printed above, from its BEGIN line to its END line (copy and paste),"
+say "or, if files can leave this machine, this one file: $ARCHIVE"
+say "To print the block again, without running anything: python3 paper-dim4/bench/dim4_paste.py"
 [ "$clean" = 0 ] && [ $bench_ok = 1 ]
