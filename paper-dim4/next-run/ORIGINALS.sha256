@@ -1,4 +1,5 @@
 7160167d019dc268d5b45336c6b36364a05b5e7e903d8b167f04a56ffa932332  crates/sqisign-rs/src/compact.rs
+65312d7e4b4066b59b7880936c19a037ce73069ce8ea112a18f68de27ebcf334  paper-dim4/bench/Cargo.toml
 d9a6c357f743e9e5657aef56e428d212bbf523b1ab2bb7040dea5e5a1daff602  paper-dim4/bench/src/aggressive.rs
 470a413bb3ca4ff681eb84e0da3013889301b302aefe27b2ab636a7c9c9e46ef  paper-dim4/bench/src/honest_campaign.rs
 5acb3ce46b202fc887a207d6cf9d4cfb2060cebbf9c11de3b67465062d2cdf4e  paper-dim4/bench/src/paper.rs

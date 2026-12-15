@@ -7,9 +7,9 @@
 # Run it on anchorageoss/sqisign-rs main (c04ddcb or later), not on the
 # fork: the fork carries this folder but lacks the bench tools.
 #
-# files/ holds ten files with their paths from the root of the repository.
-# Eight replace a file of main and two are new (paper-dim4/next_run.sh and
-# paper-dim4/bench/src/bin/gram_keys.rs). A file of main is replaced only
+# files/ holds eleven files with their paths from the root of the
+# repository. Nine replace a file of main and two are new
+# (paper-dim4/next_run.sh and paper-dim4/bench/src/gram_keys.rs). A file of main is replaced only
 # if it is the one this folder was made from (ORIGINALS.sha256) or is
 # already the new one; otherwise the script stops and names the file, and
 # NEXT_FORCE=1 replaces it anyway. NEXT_APPLY_ONLY=1 stops after the files

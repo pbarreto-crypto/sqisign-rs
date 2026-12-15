@@ -62,7 +62,7 @@ else
 fi
 
 say "commit $COMMIT, core $CORE, $NCPU processors, $THREADS threads for the campaign, quick=$QUICK"
-if [ ! -f "$BENCH/src/honest_campaign.rs" ] || [ ! -f "$BENCH/src/bin/gram_keys.rs" ] \
+if [ ! -f "$BENCH/src/honest_campaign.rs" ] || [ ! -f "$BENCH/src/gram_keys.rs" ] \
    || ! grep -q "restarts_no_basis" "$ROOT/crates/sqisign-rs/src/compact.rs" \
    || ! grep -q '"III", &level3(), 52, 100, 5, 40' "$BENCH/src/paper.rs"; then
   say "STOP: this tree is not the one this script was written for. Take the newest commit of pbarreto-crypto/sqisign-rs."
