@@ -71,11 +71,11 @@ pub struct CompactPublicKey<L: HdLevel> {
 pub struct CompactSecretKey<L: HdLevel, const N: usize> {
     /// `E_pk`, for the size-checked encoding of the key (unused by signing).
     #[allow(dead_code)]
-    pub(crate) curve: EcCurve<L>,
-    pub(crate) secret_ideal: QuatIdeal<N>,
+    curve: EcCurve<L>,
+    secret_ideal: QuatIdeal<N>,
     /// `M_sk`: coordinates in `τ(B_0)` of a point given in the hinted basis
     /// of `E_pk[2^f]`, modulo `2^f`.
-    pub(crate) mat_bpkcan_to_bpk0: Mat2x2<N>,
+    mat_bpkcan_to_bpk0: Mat2x2<N>,
 }
 
 impl<L: HdLevel, const N: usize> Zeroize for CompactSecretKey<L, N> {
@@ -132,14 +132,14 @@ const MAX_COMMITMENTS: usize = 64;
 /// for an event of probability of the order of p^(-1/2).
 const MAX_AUX_DRAWS: usize = 16;
 
-pub(crate) fn seeded(entropy: &mut impl Rng, dom: &[u8; 3]) -> Option<ShakeRng> {
+fn seeded(entropy: &mut impl Rng, dom: &[u8; 3]) -> Option<ShakeRng> {
     let mut seed = Zeroizing::new([0u8; 48]);
     entropy.fill(&mut *seed).then_some(())?;
     Some(ShakeRng::new(&*seed, dom))
 }
 
 /// The hinted basis of `E[2^f]` as an x-only basis, with its hints.
-pub(crate) fn hinted_basis<L: HdLevel>(curve: &EcCurve<L>) -> Option<(EcBasis<L>, u32, u32)> {
+fn hinted_basis<L: HdLevel>(curve: &EcCurve<L>) -> Option<(EcBasis<L>, u32, u32)> {
     let (hp, hq) = canonical_hints::<L>(&curve.a)?;
     let (p, q) = hd_torsion_basis::<L>(&curve.a, hp, hq)?;
     let pmq = jac_add(&p, &q.neg(), curve);
@@ -186,7 +186,7 @@ pub fn compact_keygen<L: HdLevel, const N: usize>(
 /// curve and its two hints) and the secret key (the ideal and the change
 /// of basis from the hinted basis to the images, modulo `2^f`). `None` if
 /// the hint search or a discrete logarithm fails. Key generation ends
-/// here.
+/// here, and so do the derivations of `rk`.
 pub(crate) fn compact_key_from_images<L: HdLevel, const N: usize>(
     mut curve: EcCurve<L>,
     b_0_two: &EcBasis<L>,
@@ -213,6 +213,19 @@ pub(crate) fn compact_key_from_images<L: HdLevel, const N: usize>(
     ))
 }
 
+#[cfg(feature = "rk")]
+impl<L: HdLevel, const N: usize> CompactSecretKey<L, N> {
+    /// The secret ideal, for the key derivations of `rk`.
+    pub(crate) fn secret_ideal(&self) -> &QuatIdeal<N> {
+        &self.secret_ideal
+    }
+
+    /// `M_sk`, for `VerKey`.
+    pub(crate) fn matrix(&self) -> &Mat2x2<N> {
+        &self.mat_bpkcan_to_bpk0
+    }
+}
+
 /// Encode a compact public key; returns the length.
 pub fn compact_public_key_to_bytes<L: HdLevel>(
     pk: &CompactPublicKey<L>,
@@ -222,7 +235,7 @@ pub fn compact_public_key_to_bytes<L: HdLevel>(
 }
 
 /// The low 192 bits of a non-negative `x`.
-pub(crate) fn to_w<const N: usize>(x: &Ibz<N>) -> W {
+fn to_w<const N: usize>(x: &Ibz<N>) -> W {
     let mut all = [0u64; 64];
     x.to_digits(&mut all[..N.min(64)]);
     W([all[0], all[1], all[2]])
@@ -273,6 +286,9 @@ pub struct CompactSignStats {
     /// Commitments abandoned for a fresh one: no good degree within the
     /// sampling budget, or a commitment the response could not be built on.
     pub restarts: u32,
+    /// Of `restarts`, the commitments abandoned because their curve has no
+    /// hinted basis (the others exhausted the sampling budget).
+    pub restarts_no_basis: u32,
 }
 
 /// What a signing call records for the paper's measurements. Empty unless
@@ -451,6 +467,9 @@ fn sign_with_budget<L: HdLevel, const N: usize>(
             // failures of this commitment: try another
             Err(e @ (E::NoGoodResponse | E::CommitmentBasis)) => {
                 stats.restarts += 1;
+                if matches!(e, E::CommitmentBasis) {
+                    stats.restarts_no_basis += 1;
+                }
                 last = e;
             }
             Err(e) => return Err(e),
@@ -806,6 +825,35 @@ impl<L: CompactLevel, const N: usize> CompactSigningKey<L, N> {
         let mut pkb = [0u8; MAX_PK_WIRE_BYTES];
         let n = compact_public_key_to_bytes(&self.pk, &mut pkb).ok_or(CompactSignError::Encode)?;
         TypedCompactPublicKey::from_bytes(&pkb[..n]).map_err(|_| CompactSignError::Encode)
+    }
+}
+
+#[cfg(feature = "rk")]
+impl<L: CompactLevel, const N: usize> CompactSigningKey<L, N> {
+    /// `RandSK(sk, rho)` on a compact key ([`crate::rk::rand_sk_compact`]):
+    /// the signing key of `CompactPublicKey::randomise(rho)`. Experimental.
+    pub fn randomise(&self, rho: &[u8]) -> Option<Self> {
+        let (pk, sk) = crate::rk::rand_sk_compact::<L, N>(&self.params, &self.pk, &self.sk, rho)?;
+        Some(Self {
+            sk,
+            pk,
+            params: self.params.clone(),
+        })
+    }
+
+    /// `VerKey(pk, sk)` on a compact key ([`crate::rk::ver_key_compact`]):
+    /// whether this is a signing key for `pk`. `rng` feeds the translation.
+    /// Experimental.
+    pub fn ver_key(&self, pk: &TypedCompactPublicKey<L>, rng: &mut impl Rng) -> bool {
+        let Ok(parsed) = sqisign_verify::hd::parse_public_key::<L>(pk.as_bytes()) else {
+            return false;
+        };
+        let pk = CompactPublicKey {
+            a_pk: parsed.a_pk,
+            hint_p: parsed.hint_pk_p,
+            hint_q: parsed.hint_pk_q,
+        };
+        crate::rk::ver_key_compact::<L, N>(&self.params, &pk, &self.sk, rng)
     }
 }
 
