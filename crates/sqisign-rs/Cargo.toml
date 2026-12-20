@@ -39,6 +39,9 @@ reference-loop = ["compact"]
 # signer accept a degree when the verifier's own norm equation succeeds,
 # without the forty Miller-Rabin rounds (pairs with skip_primality).
 light-primes = []
+# Lab: a commitment reached from an ephemeral curve by a secret 2-power
+# walk (signcryption with a masked commitment; see `src/masked.rs`).
+masked = ["compact"]
 
 [dev-dependencies]
 rand_core = { version = "0.6", features = ["getrandom"] }

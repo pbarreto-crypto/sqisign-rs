@@ -44,6 +44,8 @@ extern crate alloc;
 #[cfg(feature = "compact")]
 pub mod compact;
 pub mod id2iso;
+#[cfg(feature = "masked")]
+pub mod masked;
 pub mod mp;
 pub mod precomp;
 #[cfg(feature = "prism4d")]
