@@ -41,8 +41,8 @@ use sqisign_verify::ec::{EcBasis, EcCurve};
 use sqisign_verify::fp::Fp2;
 use sqisign_verify::hd::{
     canonical_hints, canonical_scalars, encode_public_key, encode_signature, hd_challenge,
-    hd_challenge_len, hd_torsion_basis, is_good_degree, norm_equation_2f_minus_q, pk_wire_bytes,
-    sig_wire_bytes, HdLevel, MAX_CHAL_BYTES, MAX_GLUING_M, MAX_PK_WIRE_BYTES, U6, W,
+    hd_challenge_len, hd_torsion_basis, is_good_degree, pk_wire_bytes, sig_wire_bytes,
+    signer_keeps_degree, HdLevel, MAX_CHAL_BYTES, MAX_GLUING_M, MAX_PK_WIRE_BYTES, U6, W,
 };
 
 use crate::id2iso::{
@@ -730,10 +730,11 @@ fn sign_one_commitment<L: HdLevel, const N: usize>(
             continue;
         }
         let t = profile::now();
-        let glues = matches!(
-            norm_equation_2f_minus_q(L::E_EMBED, &q6),
-            Some((_, a2)) if a2.trailing_zeros() as usize <= MAX_GLUING_M
-        );
+        // Also set aside here: a pair with 2 a1 + a2 = 2^(e/2 + 1), for
+        // which the middle of the verifier's chain is a product of two
+        // surfaces and the compact verifier rejects the honest signature
+        // (about one candidate in 2^88 at level I).
+        let glues = signer_keeps_degree(L::E_EMBED, &q6, MAX_GLUING_M);
         profile::add(profile::LOOP_NORM_EQUATION, t);
         if !glues {
             continue;

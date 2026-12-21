@@ -111,7 +111,10 @@ pub use gluing_chain::{
     jac_mul_u128, jac_mul_w, point_matrix_product_k, point_matrix_product_k_fixed, FixedBase,
     KaniGluingChainHalf, TuplePoint4,
 };
-pub use goodness::{is_candidate_degree, is_good_degree, is_probable_prime, MR_BASES};
+pub use goodness::{
+    is_candidate_degree, is_good_degree, is_probable_prime, is_product_pair, signer_keeps_degree,
+    MR_BASES,
+};
 pub use hd_verify::{
     hd_challenge, hd_challenge_len, recover_response_cd, HdReject, MAX_CHAL_BYTES,
 };
