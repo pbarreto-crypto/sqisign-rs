@@ -31,10 +31,10 @@ use super::uint::U6;
 use super::wide::W;
 
 use crate::hd::arith::{hadamard, pointwise_square};
-use crate::hd::basis::canonical_hints;
+use crate::hd::basis::{canonical_hints, CanonicalBasis};
 use crate::hd::canonical::make_canonical;
 use crate::hd::chain::middle_codomain_matches;
-use crate::hd::challenge::{jac_dbl_iter, recover_challenge_light_prof, recover_challenge_prof};
+use crate::hd::challenge::{jac_dbl_iter, recover_challenge_light_with, recover_challenge_prof};
 use crate::hd::field::inv_checked;
 use crate::hd::gluing_chain::{
     jac_mul_w, point_matrix_product_k_fixed, point_matrix_product_k_fixed_paired, FixedBase,
@@ -53,7 +53,7 @@ use crate::hd::profile::{
     CycleProfiler, NoProfiler, ProfileRecord, Profiler, SLOTS, SLOT_BASIS, SLOT_COMPARE,
     SLOT_GLUING, SLOT_IMAGE, SLOT_SETUP, SUB_SLOTS,
 };
-use crate::hd::response::{recover_response_prof, ResponseError, ResponseScalars};
+use crate::hd::response::{recover_response_with, ResponseError, ResponseScalars};
 use crate::hd::strategy::{run_strategy_chain_prof, StrategyChain};
 use crate::hd::structure::ThetaStructureDim4;
 use crate::hd::two_point::{
@@ -341,11 +341,18 @@ fn x_eq<L: HdLevel>(a: &JacPoint<L>, b: &JacPoint<L>) -> bool {
 /// Evaluate a dim-4 theta point on `C1 = Hadamard(C2)` through `F2 =
 /// F2_dual.dual()`: the dim-4 dual plain steps (reverse order, each
 /// `precomp = inv(C_{i-1})`, `hadamard=true`) then the splitting (dual gluing).
+///
+/// `weights[k]`, where present, is the inverse of the domain null point of
+/// plain step `k` up to a scalar, as the chain computed it for its
+/// doublings; it is used in place of a second computation. With `xonly`
+/// the components come back as `x`-only triples (`splitting_eval_with`).
 fn eval_f2_dual<L: HdLevel>(
     chain2: &KaniGluingChainHalf<L>,
     codomains2: &[ThetaPointDim4<L>],
     y: &ThetaPointDim4<L>,
     light: bool,
+    weights: Option<&[Option<[Fp2<L>; 16]>]>,
+    xonly: bool,
 ) -> Option<TuplePoint4<L>> {
     let n = codomains2.len() + 1; // total F2_dual dim-4 steps (1 gluing + n-1 plain)
     let mut coords: [Fp2<L>; 16] = y.coords().clone();
@@ -362,16 +369,19 @@ fn eval_f2_dual<L: HdLevel>(
         }
         // The dual-step weights as products of the other coordinates of the
         // codomain null (1/C up to a common scalar), no inversion.
-        let inv: [Fp2<L>; 16] = light
-            .then(|| crate::hd::field::products_of_others_pi(cprev))
-            .flatten()
-            .unwrap_or_else(|| crate::hd::field::products_of_others(cprev));
+        let inv: [Fp2<L>; 16] = match weights.and_then(|w| w.get(k)).and_then(|w| w.as_ref()) {
+            Some(w) => w.clone(),
+            None => light
+                .then(|| crate::hd::field::products_of_others_pi(cprev))
+                .flatten()
+                .unwrap_or_else(|| crate::hd::field::products_of_others(cprev)),
+        };
         let hs = hadamard(&pointwise_square(&coords));
         let prod: [Fp2<L>; 16] = core::array::from_fn(|t| hs[t].mul(&inv[t]));
         coords = hadamard(&prod); // hadamard = true
         zero_trace::vector(zero_trace::D4_DUAL_PLAIN, &coords);
     }
-    chain2.splitting_eval(&ThetaPointDim4::new(coords))
+    chain2.splitting_eval_with(&ThetaPointDim4::new(coords), xonly)
 }
 
 /// Stage 6 - the HD-image. `T = (P_com, 0, 0, 0)` through `F = F2 ∘ F1`,
@@ -394,7 +404,7 @@ fn hd_image_point<L: HdLevel>(
         pt = apply_plain_image_checked(inv, &pt)?;
     }
     // F2 = F2_dual.dual(): pt is on C1 = Hadamard(C2).
-    eval_f2_dual(chain2, &sc2.codomains, &pt, s.light)
+    eval_f2_dual(chain2, &sc2.codomains, &pt, s.light, None, false)
 }
 
 /// The image condition `F(T) = (±i1·P_com, ±i2·P_com, *, 0_{E_chal})` for
@@ -550,21 +560,42 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
     // that gives a basis would be a second encoding of the same signature.
     // (`check_hints` is `false` only in the measurement entry of the
     // `instrument` feature.)
-    for (a, hp, hq) in [
+    // With the lighter setup the check and the basis are one computation
+    // (`hd_torsion_basis_canonical`): the same points, and the same refusal.
+    let mut bases: [Option<(JacPoint<L>, JacPoint<L>)>; 2] = [None, None];
+    for (i, (a, hp, hq)) in [
         (&sig.a_pk, sig.hint_pk_p, sig.hint_pk_q),
         (&sig.a_com, sig.hint_com_p, sig.hint_com_q),
-    ] {
-        if check_hints && canonical_hints::<L>(a) != Some((hp, hq)) {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !check_hints {
+            continue;
+        }
+        if light {
+            match crate::hd::basis::hd_torsion_basis_canonical::<L>(a, hp, hq) {
+                CanonicalBasis::Basis(p, q) => {
+                    bases[i] = Some((p, q));
+                    continue;
+                }
+                CanonicalBasis::NonCanonical => return Err(HdReject::NonCanonicalHint),
+                CanonicalBasis::Degenerate => {}
+            }
+        }
+        if canonical_hints::<L>(a) != Some((hp, hq)) {
             return Err(HdReject::NonCanonicalHint);
         }
     }
+    let [basis_pk, basis_com] = bases;
     prof.sub_add(16, prof.now() - t0);
     let chal = if light {
-        recover_challenge_light_prof::<L, P>(
+        recover_challenge_light_with::<L, P>(
             &sig.a_pk,
             sig.hint_pk_p,
             sig.hint_pk_q,
             sig.chal_limbs,
+            basis_pk,
             prof,
         )
     } else {
@@ -607,7 +638,7 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
         Some(c) => W::ONE.wrapping_add(c.wrapping_mul(c)).wrapping_neg() & W::mask(L::R),
         None => sig.q.low_w(),
     };
-    let rsp = recover_response_prof::<L, P>(
+    let rsp = recover_response_with::<L, P>(
         &chal,
         &sig.a_com,
         sig.hint_com_p,
@@ -618,6 +649,7 @@ fn build_setup_prof<L: HdLevel, P: Profiler>(
             c_or_d: sig.resp_c_or_d,
             q: q4,
         },
+        basis_com,
         prof,
     )
     .map_err(|e| match e {
@@ -990,7 +1022,7 @@ pub fn hd_image<L: HdLevel>(
     for inv in &sc1.image_precomp {
         pt = apply_plain_image_checked(inv, &pt)?;
     }
-    let ft = eval_f2_dual(&chain2, &sc2.codomains, &pt, s.light)?;
+    let ft = eval_f2_dual(&chain2, &sc2.codomains, &pt, s.light, None, false)?;
     let a1p = jac_mul_w(&s.p_com, &s.a1, &s.e_com);
     let a2p = jac_mul_w(&s.p_com, &s.a2, &s.e_com);
     Some((ft, a1p, a2p))
@@ -1064,7 +1096,7 @@ fn one_half_check<L: HdLevel, P: Profiler>(
     }
     let ft = match rule {
         ImageRule::Skip => None,
-        _ => one_half_image_point(s, &chain1, &sc1, prof),
+        _ => one_half_image_point(s, &chain1, &sc1, s.light && rule == ImageRule::Check, prof),
     };
     let u = prof.now();
     let verdict = apply_image_rule(s, rule, ft, s.light);
@@ -1083,7 +1115,7 @@ fn one_half_image<L: HdLevel>(
     chain1: &KaniGluingChainHalf<L>,
     sc1: &StrategyChain<L>,
 ) -> Option<(TuplePoint4<L>, JacPoint<L>, JacPoint<L>)> {
-    let ft = one_half_image_point(s, chain1, sc1, &mut NoProfiler)?;
+    let ft = one_half_image_point(s, chain1, sc1, false, &mut NoProfiler)?;
     let a1p = jac_mul_w(&s.p_com, &s.a1, &s.e_com);
     let a2p = jac_mul_w(&s.p_com, &s.a2, &s.e_com);
     Some((ft, a1p, a2p))
@@ -1093,6 +1125,7 @@ fn one_half_image_point<L: HdLevel, P: Profiler>(
     s: &Setup<L>,
     chain1: &KaniGluingChainHalf<L>,
     sc1: &StrategyChain<L>,
+    xonly: bool,
     prof: &mut P,
 ) -> Option<TuplePoint4<L>> {
     let id = JacPoint::<L>::identity();
@@ -1106,7 +1139,15 @@ fn one_half_image_point<L: HdLevel, P: Profiler>(
     }
     let t = prof.now();
     prof.sub_add(19, t - u);
-    let ft = eval_f2_dual(chain1, &sc1.codomains, &permute_varpi(&pt), s.light)?;
+    let weights = s.light.then_some(sc1.domain_inverse.as_slice());
+    let ft = eval_f2_dual(
+        chain1,
+        &sc1.codomains,
+        &permute_varpi(&pt),
+        s.light,
+        weights,
+        xonly,
+    )?;
     prof.sub_add(20, prof.now() - t);
     Some(ft)
 }
@@ -1199,6 +1240,148 @@ pub fn hd_kernel_setup<L: HdLevel>(sig: &HdSignature<L>) -> Option<HdKernelSetup
         e4: s.e4.clone(),
         generators,
     })
+}
+
+/// Unit costs behind the profile of the main verifier (two kernel points,
+/// one half-chain, the lighter setup), in the unit of the caller's clock.
+/// A diagnostic for the `verify_breakdown` tool of the paper's bench; not
+/// on the verification path, and it changes nothing there.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HdUnitCosts {
+    /// The plain steps of the half-chain, `e/2 - m - 1`.
+    pub plain_steps: u32,
+    /// `b_kpp`: the pair of kernel generators from the fixed-base chains.
+    pub generators: u64,
+    /// One point of the product through the dimension-2 steps and the
+    /// gluing (`KaniGluingChainHalf::evaluate`).
+    pub gluing_eval_point: u64,
+    /// One doubling of a point of the product of the four curves.
+    pub product_double_point: u64,
+    /// The doubling constants of the gluing codomain (`precompute`).
+    pub dim4_precompute: u64,
+    /// One doubling of the pair of kernel points in dimension 4.
+    pub dim4_double_pair: u64,
+    /// The strategy of the plain steps: all its doublings of the pair,
+    /// those made on the gluing codomain (the left edge of the strategy:
+    /// multiples of the generators, which exist on the product too), the
+    /// pairs that these leave on the stack, and all its images of a pair.
+    pub doublings: u32,
+    pub edge_doublings: u32,
+    pub edge_nodes: u32,
+    pub images: u32,
+    /// The weights of one dual step of the image check: the inverse of a
+    /// codomain's null point up to a scalar (`products_of_others_pi`).
+    pub null_inverse: u64,
+    /// The fourfolds of the plain steps on which the strategy doubles, the
+    /// gluing codomain included: for these the chain has already computed
+    /// that inverse, as a doubling constant.
+    pub codomains_doubled_on: u32,
+}
+
+/// [`HdUnitCosts`] of a signature; `None` where the verifier rejects
+/// before its plain steps.
+pub fn hd_unit_costs<L: HdLevel>(
+    sig: &HdSignature<L>,
+    clock: &dyn Fn() -> u64,
+) -> Option<HdUnitCosts> {
+    let s = build_setup_prof(sig, true, true, true, None, &mut NoProfiler).ok()?;
+    let mask = W::mask(L::R);
+    let m1 = starting_symplectic_matrix_f1(s.a1, s.a2, s.q4, mask)?;
+    let mg1 = gluing_bc_dim4_f1(s.a1, s.a2, s.q4, s.m, &m1);
+    let chain = KaniGluingChainHalf::new(
+        &s.points_m,
+        &s.zero12,
+        &s.m0,
+        &s.e4,
+        s.a1,
+        s.a2,
+        s.q4,
+        s.m,
+        &m1,
+        &mg1,
+        false,
+        &s.e_com,
+        &s.e_chal,
+    )?;
+    let mut out = HdUnitCosts::default();
+    // Each unit is timed after one untimed run of the same code, and the
+    // doublings in their steady state: a first run can carry the cost of
+    // memory touched for the first time, which is no cost of the unit.
+    core::hint::black_box(b_kpp(&s, &m1));
+    let t = clock();
+    let basis = b_kpp(&s, &m1);
+    out.generators = clock() - t;
+    let g0 = chain.evaluate(&basis[0])?;
+    let t = clock();
+    let g1 = chain.evaluate(&basis[1])?;
+    out.gluing_eval_point = clock() - t;
+    const REPS: u32 = 32;
+    let mut d = basis[0].double(&s.e_com, &s.e_chal);
+    let t = clock();
+    for _ in 0..REPS {
+        d = d.double(&s.e_com, &s.e_chal);
+    }
+    out.product_double_point = (clock() - t) / REPS as u64;
+    core::hint::black_box(&d);
+    let mut start = ThetaStructureDim4::<L>::new(chain.codomain_null().clone());
+    let t = clock();
+    if !start.precompute() {
+        return None;
+    }
+    out.dim4_precompute = clock() - t;
+    let mut pair = [g0, g1];
+    for pt in pair.iter_mut() {
+        start.double_iter_assign(pt, 8);
+    }
+    out.dim4_double_pair = u64::MAX;
+    for _ in 0..4 {
+        let t = clock();
+        for pt in pair.iter_mut() {
+            start.double_iter_assign(pt, REPS);
+        }
+        out.dim4_double_pair = out.dim4_double_pair.min((clock() - t) / REPS as u64);
+    }
+    core::hint::black_box(&pair);
+    // the weights of a dual step, as eval_f2_dual computes them
+    let null = chain.codomain_null().coords();
+    core::hint::black_box(crate::hd::field::products_of_others_pi(null));
+    let t = clock();
+    for _ in 0..REPS {
+        core::hint::black_box(crate::hd::field::products_of_others_pi(
+            core::hint::black_box(null),
+        ));
+    }
+    out.null_inverse = (clock() - t) / REPS as u64;
+
+    // the walk of run_strategy_chain_two_point_prof, counted
+    let l = (L::E1 - s.m as u32 - 1) as usize;
+    out.plain_steps = l as u32;
+    if l > 0 {
+        let strategy =
+            crate::hd::strategy::optimised_strategy(l, crate::hd::strategy::STRATEGY_MUL_C);
+        let (mut idx, mut level) = (0usize, alloc::vec![0u32]);
+        for k in 0..l {
+            let mut prev: u32 = level.iter().sum();
+            let target = (l - 1 - k) as u32;
+            if prev != target {
+                out.codomains_doubled_on += 1;
+            }
+            while prev != target {
+                let st = strategy[idx];
+                level.push(st);
+                prev += st;
+                out.doublings += st;
+                if k == 0 {
+                    out.edge_doublings += st;
+                    out.edge_nodes += 1;
+                }
+                idx += 1;
+            }
+            level.pop();
+            out.images += level.len() as u32;
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1549,7 +1732,14 @@ fn one_half_image_of<L: HdLevel>(
     for inv in &sc1.image_precomp {
         pt = apply_plain_image_checked(inv, &pt)?;
     }
-    eval_f2_dual(chain1, &sc1.codomains, &permute_varpi(&pt), s.light)
+    eval_f2_dual(
+        chain1,
+        &sc1.codomains,
+        &permute_varpi(&pt),
+        s.light,
+        None,
+        false,
+    )
 }
 
 /// The verifier with one half-chain on a [`Prism4dInput`], with the

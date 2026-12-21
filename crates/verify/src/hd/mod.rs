@@ -94,7 +94,10 @@ pub use arith::{
     act_point, hadamard, hadamard_assign, pointwise_mul_assign, pointwise_square,
     pointwise_square_assign, to_squared_theta, to_squared_theta_assign,
 };
-pub use basis::{canonical_hints, hd_torsion_basis, jac_to_affine, torsion_basis_2f_from_hint};
+pub use basis::{
+    canonical_hints, hd_torsion_basis, hd_torsion_basis_canonical, jac_to_affine,
+    torsion_basis_2f_from_hint, CanonicalBasis,
+};
 pub use canonical::make_canonical;
 pub use chain::{middle_codomain_matches, run_half_chain, run_half_chain_collect};
 pub use challenge::{recover_challenge, recover_challenge_prof, ChallengeRecovery};
@@ -134,10 +137,11 @@ pub use response::{
     recover_response, recover_response_prof, ResponseError, ResponseRecovery, ResponseScalars,
 };
 pub use self_contained::{
-    hd_codomains, hd_image, hd_image_one_half, hd_kernel_setup, hd_verify, hd_verify_bool,
-    hd_verify_profiled, hd_verify_profiled_full, hd_verify_profiled_record, hd_verify_with,
-    middle_fixed_by_involution, permute_varpi, HalfChains, HdCodomains, HdKernelSetup, HdSignature,
-    HdVerifyOptions, HdVerifyReport, KernelPoints, MAX_GLUING_M, VARPI,
+    hd_codomains, hd_image, hd_image_one_half, hd_kernel_setup, hd_unit_costs, hd_verify,
+    hd_verify_bool, hd_verify_profiled, hd_verify_profiled_full, hd_verify_profiled_record,
+    hd_verify_with, middle_fixed_by_involution, permute_varpi, HalfChains, HdCodomains,
+    HdKernelSetup, HdSignature, HdUnitCosts, HdVerifyOptions, HdVerifyReport, KernelPoints,
+    MAX_GLUING_M, VARPI,
 };
 #[cfg(feature = "prism4d")]
 pub use self_contained::{

@@ -43,8 +43,12 @@ instrument = ["compact"]
 # Tests only: a 55-bit toy prime and toy levels of the dimension-4
 # verifiers, small enough to try every input (hd::toy). Not a parameter set.
 toy = ["compact"]
-# Lab: every field inversion by constant-time division steps
-# (Bernstein-Yang) instead of the exponentiation.
+# Every field inversion is by constant-time division steps (Bernstein-Yang).
+# `exp-inv` restores the inversion by exponentiation, for comparison.
+# `divstep-inv` was the lab feature that selected the division steps when the
+# exponentiation was the default; it is kept, without effect, so that older
+# scripts still build.
+exp-inv = []
 divstep-inv = []
 
 [lints.rust]
