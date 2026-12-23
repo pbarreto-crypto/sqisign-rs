@@ -107,9 +107,7 @@ fn signet_sender_and_receiver() {
     println!();
     println!("==== {WHAT} ====");
     println!("==== what the suite adds to its primitives; MIKE and the cipher are NOT run ====");
-    println!(
-        "==== {keys} signing keys, {runs} ciphertexts for each key and each scheme ===="
-    );
+    println!("==== {keys} signing keys, {runs} ciphertexts for each key and each scheme ====");
 
     let schemes = [Scheme::Unlinkable, Scheme::Binding];
     let mut total = [Sums::default(); 2];
@@ -218,10 +216,12 @@ fn signet_sender_and_receiver() {
                     let t = tag(&shared, &a_e, &receiver, &again.a.encode());
                     expect.extend_from_slice(&t);
                     // the signature is on the message with its tag, not on the message
-                    assert!(
-                        aggressive_verify_strict_bytes::<P324_3>(&short[..short_len], &pkb, msg)
-                            .is_err()
-                    );
+                    assert!(aggressive_verify_strict_bytes::<P324_3>(
+                        &short[..short_len],
+                        &pkb,
+                        msg
+                    )
+                    .is_err());
                     // and a tag for another receiver does not verify
                     let mut elsewhere = receiver;
                     elsewhere[0] ^= 1;
